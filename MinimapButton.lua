@@ -58,20 +58,23 @@ function MB:Create()
 
 	button = CreateFrame("Button", "WowPluginMinimapButton", Minimap)
 	button:SetSize(31, 31)
-	button:SetFrameStrata("HIGH")
+	-- MEDIUM keeps the button below character/bag windows; level 8 sits
+	-- above the default minimap blend layers.
+	button:SetFrameStrata("MEDIUM")
+	button:SetFrameLevel(8)
 	button:RegisterForDrag("LeftButton")
 	button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
 	local icon = button:CreateTexture(nil, "ARTWORK")
-	icon:SetAllPoints()
-	-- Inset so the icon stays inside the tracking border's inner circle.
-	icon:SetTexCoord(0.05, 0.95, 0.05, 0.95)
+	-- Smaller than the button so the corners stay inside the circular border.
+	icon:SetSize(20, 20)
+	icon:SetPoint("CENTER")
 	icon:SetTexture(ICON)
 	local border = button:CreateTexture(nil, "OVERLAY")
 	border:SetSize(52, 52)
 	border:SetTexture(BORDER)
-	-- The tracking border texture anchors from its top-left corner.
-	border:SetPoint("TOPLEFT", button, "TOPLEFT", -10.5, 10.5)
+	-- The tracking border texture anchors from its top-left corner, zero offset.
+	border:SetPoint("TOPLEFT", button, "TOPLEFT", 0, 0)
 
 	button:SetHighlightTexture(HIGHLIGHT)
 

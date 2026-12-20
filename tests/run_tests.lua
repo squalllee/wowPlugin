@@ -651,6 +651,32 @@ cfg:Show()
 closeBtn.__scripts.OnClick(closeBtn)
 report("config: close button hides config frame", not cfg:IsVisible())
 
+-- Re-review round 2 regressions (Slider template/orientation, mock gaps) -----
+
+report("slider: BackdropTemplate + horizontal + mouse enabled",
+	sl.__template == "BackdropTemplate" and sl.__orientation == "HORIZONTAL"
+	and sl.__mouse == true)
+report("mock: SetBackdrop requires BackdropTemplate",
+	not pcall(function()
+		local f = CreateFrame("Slider")
+		f:SetBackdrop({})
+	end))
+report("mock: SetScript OnClick is Button-only",
+	not pcall(function()
+		local f = CreateFrame("Frame")
+		f:SetScript("OnClick", function() end)
+	end))
+
+local mmTex = mmBtn.__textures
+report("minimap: icon 20x20 centered inside the border",
+	mmTex ~= nil and mmTex[1].__w == 20 and mmTex[1].__h == 20
+	and mmTex[1].__point == "CENTER")
+report("minimap: border zero-offset TOPLEFT",
+	mmTex ~= nil and mmTex[2].__point == "TOPLEFT"
+	and mmTex[2].__px == 0 and mmTex[2].__py == 0)
+report("minimap: MEDIUM strata at level 8",
+	mmBtn.__strata == "MEDIUM" and mmBtn.__level == 8)
+
 -- summary --------------------------------------------------------------------
 
 rawPrint(string.format("%d passed, %d failed", passed, failed))

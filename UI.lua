@@ -165,9 +165,12 @@ function UI:Create()
 	end)
 
 	-- OptionsSliderTemplate was removed in 11505; build the slider by hand.
-	slider = CreateFrame("Slider", "WowPluginScaleSlider", configFrame)
+	-- BackdropTemplate is required for the SetBackdrop calls below.
+	slider = CreateFrame("Slider", "WowPluginScaleSlider", configFrame, "BackdropTemplate")
 	slider:SetSize(200, 16)
 	slider:SetPoint("TOP", configFrame, "TOP", 0, -60)
+	slider:SetOrientation("HORIZONTAL")
+	slider:EnableMouse(true)
 	slider:SetMinMaxValues(MIN_SCALE, MAX_SCALE)
 	slider:SetValueStep(0.05)
 	slider:SetObeyStepOnDrag(true)
@@ -193,7 +196,7 @@ function UI:Create()
 	highText:SetText("2.0x")
 
 	scaleLabel = configFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	scaleLabel:SetPoint("TOP", slider, "BOTTOM", 0, -8)
+	scaleLabel:SetPoint("TOP", slider, "BOTTOM", 0, -16)
 	scaleLabel:SetText(formatScaleLabel(sanitizeScale(ns.db and ns.db.scale)))
 
 	lockButton = CreateFrame("Button", nil, configFrame, "UIPanelButtonTemplate")

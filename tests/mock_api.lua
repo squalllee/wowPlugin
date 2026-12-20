@@ -253,7 +253,7 @@ local function newFrame(frameType, name, parent, template)
 	function f:SetSize() end
 	function f:SetMovable() end
 	function f:SetClampedToScreen() end
-	function f:EnableMouse() end
+	function f:EnableMouse(b) f.__mouse = (b == nil) or b end
 	function f:RegisterForDrag() end
 	-- 1.15.x: RegisterForClicks/OnClick exist on Button frames only; a
 	-- plain Frame calling them throws at runtime.
@@ -263,7 +263,8 @@ local function newFrame(frameType, name, parent, template)
 		end
 		f.__clicks = { ... }
 	end
-	function f:SetFrameStrata() end
+	function f:SetFrameStrata(s) f.__strata = s end
+	function f:SetOrientation(o) f.__orientation = o end
 	function f:SetText(s) f.__text = s end
 	function f:SetWidth() end
 	function f:GetEffectiveScale() return 1 end
@@ -274,8 +275,19 @@ local function newFrame(frameType, name, parent, template)
 	end
 	function f:SetFrameLevel(l) f.__level = l end
 	function f:GetFrameLevel() return f.__level or 0 end
-	function f:SetBackdrop() end
-	function f:SetBackdropColor() end
+	-- SetBackdrop/SetBackdropColor only exist on frames created with the
+	-- BackdropTemplate; calling them on a bare frame throws at runtime.
+	function f:SetBackdrop(t)
+		if template ~= "BackdropTemplate" then
+			error("SetBackdrop() requires the BackdropTemplate template")
+		end
+		f.__backdrop = t
+	end
+	function f:SetBackdropColor(...)
+		if template ~= "BackdropTemplate" then
+			error("SetBackdropColor() requires the BackdropTemplate template")
+		end
+	end
 	function f:SetThumbTexture() end
 	function f:SetMinMaxValues(min, max) f.__min, f.__max = min, max end
 	function f:SetValueStep(step) f.__step = step end
@@ -295,7 +307,13 @@ local function newFrame(frameType, name, parent, template)
 		f.__events[e] = true
 		f.__unitEvents[e] = { ... }
 	end
-	function f:SetScript(scriptName, fn) f.__scripts[scriptName] = fn end
+	function f:SetScript(scriptName, fn)
+		-- OnClick only fires on Button frames; a Frame setting it is a bug.
+		if scriptName == "OnClick" and frameType ~= "Button" then
+			error("OnClick script only exists on Button frames")
+		end
+		f.__scripts[scriptName] = fn
+	end
 	function f:SetPoint(point, parent, relPoint, x, y)
 		f.__points = { point = point, relPoint = relPoint, x = x, y = y }
 	end
@@ -321,9 +339,11 @@ local function newFrame(frameType, name, parent, template)
 	end
 	function f:CreateTexture()
 		local t = { __texture = nil }
+		f.__textures = f.__textures or {}
+		f.__textures[#f.__textures + 1] = t
 		function t:SetAllPoints() end
-		function t:SetSize() end
-		function t:SetPoint() end
+		function t:SetSize(w, h) t.__w, t.__h = w, h end
+		function t:SetPoint(p, rel, rp, x, y) t.__point, t.__px, t.__py = p, x, y end
 		function t:SetTexCoord() end
 		-- lastTexture tracks the texture most recently given a texture, so
 		-- tests can assert on the frame icon without knowing creation order.
