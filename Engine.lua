@@ -26,33 +26,42 @@ function Engine:Next()
 	end
 	if not rules then return nil end
 
-	local best, onCooldown
+	-- The cooldown of the chosen rule is captured here so each spell is
+	-- queried at most once.
+	local best, bestRemaining, bestDuration, bestStart
+	local onCooldown, onRem, onDur, onStart
 	for i = 1, #rules do
 		local rule = rules[i]
 		local id = rule.spell
 		if id and State:IsKnown(id) and rule.check(State) then
-			local remaining = State:GetCooldown(id)
+			local remaining, duration, start = State:GetCooldown(id)
 			if remaining <= 0 then
 				best = rule
+				bestRemaining, bestDuration, bestStart = remaining, duration, start
 				break
 			elseif not onCooldown then
 				onCooldown = rule
+				onRem, onDur, onStart = remaining, duration, start
 			end
 		end
 	end
 
-	local chosen = best or onCooldown
+	local chosen, remaining, duration, start
+	if best then
+		chosen, remaining, duration, start = best, bestRemaining, bestDuration, bestStart
+	elseif onCooldown then
+		chosen, remaining, duration, start = onCooldown, onRem, onDur, onStart
+	end
 	if not chosen then return nil end
 
 	local id = chosen.spell
 	local name, icon = State:GetSpellInfo(id)
-	local remaining, duration, cdStart = State:GetCooldown(id)
 	return {
 		spellID   = id,
 		name      = name,
 		icon      = icon,
 		remaining = remaining,
 		duration  = duration,
-		cdStart   = cdStart,
+		cdStart   = start,
 	}
 end

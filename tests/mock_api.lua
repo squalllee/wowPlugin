@@ -1,18 +1,31 @@
 -- Mock Classic Era (1.15.x) WoW API for logic tests. Plain Lua 5.1.
+-- Mirrors the 1.15.x API contracts:
+--   * GetSpellInfo 4th return = cast time, NOT the power cost
+--   * IsSpellKnown accepts numeric spell IDs only (strings error out)
+--   * UnitDebuff 1st return = localized name, 7th = source unit
+--   * UnitPower replaces the removed UnitRage/UnitEnergy/UnitMana
+--   * GetShapeshiftFormID uses the 1.15.x constants (cat 1, travel 3,
+--     aquatic 4, bear 5, dire bear 8, owl 31)
+--   * GetSpellCooldown returns enabled as the third return value
+-- It also provides minimal frame/texture/fontstring mocks so UI.lua and
+-- Core.lua can be loaded and exercised in tests.
 
 Mock = {
 	time = 100,
-	level = 60,
-	formID = 0,        -- 0 humanoid, 1 bear, 3 cat, other travel
+	formID = 0,          -- 1.15.x: cat 1, travel 3, aquatic 4, bear 5, dire bear 8, owl 31
 	comboPoints = 0,
 	targetHP = 1000,
 	targetMax = 1000,
 	targetExists = true,
+	canAttack = true,
+	targetDead = false,
 	power = 0,
-	known = {},        -- [id or name] = true
-	cooldowns = {},    -- [id] = { start, duration }
-	debuffIcons = {},  -- array of aura textures on the target
-	spellInfo = {},    -- [id] = { name, icon, cost }
+	currentSpell = nil,  -- name of the spell currently being cast
+	known = {},          -- [numeric spell id] = true
+	cooldowns = {},      -- [id] = { start, duration, enabled }
+	debuffs = {},        -- array of { name = localized aura name, source = unit }
+	cAuras = false,      -- when true, expose C_UnitAuras.GetDebuffDataByIndex
+	prints = {},         -- captured print() output
 }
 
 -- Full druid spell table used by the tests (rank 1 IDs, distinct icons).
@@ -30,25 +43,50 @@ Mock.spellInfo = {
 	[1082]  = { name = "Claw",                 icon = "icon_claw",      cost = 0 },
 	[99]    = { name = "Demoralizing Roar",    icon = "icon_dr",        cost = 0 },
 	[6807]  = { name = "Maul",                 icon = "icon_maul",      cost = 15 },
-	[779]   = { name = "Swipe",                icon = "icon_swipe",     cost = 15 },
+	[779]   = { name = "Swipe",                icon = "icon_swipe",     cost = 20 },
 }
 
-function Mock.SetCooldown(id, remaining, duration)
-	Mock.cooldowns[id] = { start = Mock.time - (duration - remaining), duration = duration }
+function Mock.SetCooldown(id, remaining, duration, enabled)
+	Mock.cooldowns[id] = {
+		start = Mock.time - (duration - remaining),
+		duration = duration,
+		enabled = (enabled == nil) and 1 or enabled,
+	}
+end
+
+-- Sets/clears the C_UnitAuras global according to Mock.cAuras.
+function Mock.SyncCUnitAuras()
+	if Mock.cAuras then
+		C_UnitAuras = {
+			GetDebuffDataByIndex = function(unit, i)
+				local d = Mock.debuffs[i]
+				if not d then return nil end
+				return { name = d.name, sourceUnit = d.source or "player" }
+			end,
+		}
+	else
+		C_UnitAuras = nil
+	end
 end
 
 function Mock.Reset()
 	Mock.time = 100
-	Mock.level = 60
 	Mock.formID = 0
 	Mock.comboPoints = 0
 	Mock.targetHP = 1000
 	Mock.targetMax = 1000
 	Mock.targetExists = true
+	Mock.canAttack = true
+	Mock.targetDead = false
 	Mock.power = 0
+	Mock.currentSpell = nil
 	Mock.known = {}
 	Mock.cooldowns = {}
-	Mock.debuffIcons = {}
+	Mock.debuffs = {}
+	Mock.cAuras = false
+	Mock.prints = {}
+	Mock.cooldownCalls = {}
+	Mock.SyncCUnitAuras()
 end
 
 -- WoW API mocks --------------------------------------------------------------
@@ -56,23 +94,28 @@ end
 function GetSpellInfo(id)
 	local s = Mock.spellInfo[id]
 	if not s then return nil end
-	return s.name, "", s.icon, s.cost
+	-- 4th return value is the cast time in ms, not the power cost.
+	return s.name, nil, s.icon, 1500
 end
 
 function IsSpellKnown(x)
-	if Mock.known[x] then return true end
-	if type(x) == "string" then
-		for id, s in pairs(Mock.spellInfo) do
-			if s.name == x and Mock.known[id] then return true end
-		end
+	if type(x) ~= "number" then
+		error("bad argument #1 to 'IsSpellKnown' (number expected, got string)")
 	end
+	if Mock.known[x] then return true end
 	return false
 end
 
 function GetSpellCooldown(id)
 	local c = Mock.cooldowns[id]
-	if not c then return 0, 0 end
-	return c.start, c.duration
+	if not c then return 0, 0, 1 end
+	return c.start, c.duration, c.enabled
+end
+
+function GetSpellPowerCost(id)
+	local s = Mock.spellInfo[id]
+	if not s or s.cost == nil then return nil end
+	return { [1] = { type = 1, cost = s.cost } }
 end
 
 function GetTime()
@@ -83,20 +126,18 @@ function UnitClass(unit)
 	return "Druid", "DRUID"
 end
 
-function UnitLevel(unit)
-	return Mock.level
-end
-
-function GetTalentInfo(tab, idx)
-	return nil
-end
-
 function GetShapeshiftFormID()
 	return Mock.formID
 end
 
+function UnitPower(unit, powerType)
+	return Mock.power
+end
+
 function UnitDebuff(unit, i)
-	return Mock.debuffIcons[i]
+	local d = Mock.debuffs[i]
+	if not d then return nil end
+	return d.name, 12345, 1, nil, 30, Mock.time + 30, d.source or "player", false, nil, nil
 end
 
 function UnitHealth(unit)
@@ -112,29 +153,112 @@ function UnitExists(unit)
 end
 
 function UnitCanAttack(a, b)
-	return true
+	return Mock.canAttack
 end
 
 function UnitIsDead(unit)
-	return false
+	return Mock.targetDead
 end
 
 function GetComboPoints()
 	return Mock.comboPoints
 end
 
-function UnitRage()
-	return Mock.power
+function IsCurrentSpell(x)
+	if Mock.currentSpell == nil then return false end
+	if type(x) == "number" then
+		local s = Mock.spellInfo[x]
+		return s ~= nil and s.name == Mock.currentSpell
+	end
+	return x == Mock.currentSpell
 end
 
-function GetModifiedRage()
-	return Mock.power
+-- Frame mocks for UI.lua / Core.lua -------------------------------------------
+
+Mock.framesByName = {}
+Mock.createdFrames = {}
+Mock.cooldownCalls = {}
+Mock.lastCreatedFrame = nil
+Mock.lastTexture = nil
+Mock.lastFontString = nil
+
+local function newFrame(frameType, name, parent, template)
+	local f = {
+		__type = frameType,
+		__name = name,
+		__template = template,
+		__scripts = {},
+		__events = {},
+		__unitEvents = {},
+		__shown = false,
+		__scale = 1,
+		__points = nil,
+	}
+	function f:SetSize() end
+	function f:SetMovable() end
+	function f:SetClampedToScreen() end
+	function f:EnableMouse() end
+	function f:RegisterForDrag() end
+	function f:SetFrameStrata() end
+	function f:SetHideCountdownNumbers() end
+	function f:RegisterEvent(e) f.__events[e] = true end
+	function f:RegisterUnitEvent(e, ...)
+		f.__events[e] = true
+		f.__unitEvents[e] = { ... }
+	end
+	function f:SetScript(scriptName, fn) f.__scripts[scriptName] = fn end
+	function f:SetPoint(point, parent, relPoint, x, y)
+		f.__points = { point = point, relPoint = relPoint, x = x, y = y }
+	end
+	function f:ClearAllPoints() f.__points = nil end
+	function f:SetAllPoints() end
+	function f:SetScale(s) f.__scale = s end
+	function f:GetPoint()
+		local p = f.__points
+		if not p then return nil end
+		return p.point, nil, p.relPoint, p.x, p.y
+	end
+	function f:StartMoving() f.__moving = true end
+	function f:StopMovingOrSizing() f.__moving = false end
+	function f:Show() f.__shown = true end
+	function f:Hide() f.__shown = false end
+	function f:CreateTexture()
+		local t = { __texture = nil }
+		function t:SetAllPoints() end
+		function t:SetTexture(tex) t.__texture = tex end
+		Mock.lastTexture = t
+		return t
+	end
+	function f:CreateFontString()
+		local fs = { __text = nil, __shown = false }
+		function fs:SetPoint() end
+		function fs:SetShadowOffset() end
+		function fs:SetTextColor() end
+		function fs:SetText(s) fs.__text = s end
+		function fs:Show() fs.__shown = true end
+		function fs:Hide() fs.__shown = false end
+		Mock.lastFontString = fs
+		return fs
+	end
+	if name then Mock.framesByName[name] = f end
+	Mock.createdFrames[#Mock.createdFrames + 1] = f
+	Mock.lastCreatedFrame = f
+	return f
 end
 
-function UnitEnergy()
-	return Mock.power
+function CreateFrame(frameType, name, parent, template)
+	return newFrame(frameType, name, parent, template)
 end
 
-function UnitMana()
-	return Mock.power
+UIParent = { __type = "Frame" }
+SlashCmdList = {}
+
+function CooldownFrame_Set(cf, start, duration, merge)
+	Mock.cooldownCalls[#Mock.cooldownCalls + 1] = { start = start, duration = duration }
+end
+
+Mock.rawPrint = print
+print = function(...)
+	local args = { ... }
+	Mock.prints[#Mock.prints + 1] = args[1]
 end

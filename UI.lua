@@ -4,6 +4,7 @@ ns.UI = {}
 local UI = ns.UI
 
 local DEFAULT_SCALE = 1.0
+local PLACEHOLDER_ICON = "INV_Misc_QuestionMark"
 
 local frame
 local iconTex
@@ -36,8 +37,9 @@ function UI:Create()
 	iconTex = frame:CreateTexture(nil, "ARTWORK")
 	iconTex:SetAllPoints()
 
-	cooldown = CreateFrame("Cooldown", nil, frame)
+	cooldown = CreateFrame("Cooldown", nil, frame, "CooldownFrameTemplate")
 	cooldown:SetAllPoints()
+	cooldown:SetHideCountdownNumbers(true)
 
 	countText = frame:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
 	countText:SetPoint("CENTER", frame, "CENTER")
@@ -51,7 +53,7 @@ function UI:ApplySettings()
 	if not frame then return end
 	local db = ns.db
 	if not db then return end
-	frame:ClearPoints()
+	frame:ClearAllPoints()
 	frame:SetPoint(db.point or "CENTER", UIParent, db.relPoint or "BOTTOM", db.x or 0, db.y or 200)
 	frame:SetScale(db.scale or DEFAULT_SCALE)
 end
@@ -75,13 +77,15 @@ function UI:Update(rec)
 	end
 
 	if not rec then
-		iconTex:SetTexture(nil)
+		-- Fixed placeholder so the frame stays visible and draggable while
+		-- unlocked with no target or no usable spell.
+		iconTex:SetTexture(PLACEHOLDER_ICON)
 		CooldownFrame_Set(cooldown, 0, 0, true)
 		countText:Hide()
 		return
 	end
 
-	iconTex:SetTexture(rec.icon)
+	iconTex:SetTexture(rec.icon or PLACEHOLDER_ICON)
 	if rec.remaining and rec.remaining > 0 then
 		CooldownFrame_Set(cooldown, rec.cdStart, rec.duration, true)
 		if rec.remaining >= 10 then
@@ -113,16 +117,27 @@ SlashCmdList["WOWROT"] = function(msg)
 			db.scale = scale
 		else
 			print("|cffff2020wowPlugin:|r 縮放範圍為 0.5 ~ 2.0，用法：/wowrot scale 1.2")
+			return
+		end
+	elseif cmd == "shred" then
+		if arg == "on" then
+			db.shred = true
+		elseif arg == "off" then
+			db.shred = false
+		else
+			print("|cffff2020wowPlugin:|r 用法：/wowrot shred on | off")
+			return
 		end
 	elseif cmd == "reset" then
 		db.point, db.relPoint, db.x, db.y = "CENTER", "BOTTOM", 0, 200
 		db.scale = DEFAULT_SCALE
 		db.locked = false
+		db.shred = false
 	elseif not cmd or cmd == "" then
-		print("|cffff2020wowPlugin:|r 用法：/wowrot lock | unlock | scale <0.5~2.0> | reset")
+		print("|cffff2020wowPlugin:|r 用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | reset")
 		return
 	else
-		print("|cffff2020wowPlugin:|r 未知指令，用法：/wowrot lock | unlock | scale <0.5~2.0> | reset")
+		print("|cffff2020wowPlugin:|r 未知指令，用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | reset")
 		return
 	end
 

@@ -11,7 +11,7 @@ local SPELL = {
 	MOONFIRE          = 8921,  -- Moonfire
 	STARFIRE          = 2912,  -- Starfire
 	WRATH             = 5176,  -- Wrath
-	FAERIE_FIRE_FERAL = 16857, -- Faerie Fire (Feral), feral talent
+	FAERIE_FIRE_FERAL = 16857, -- Faerie Fire (Feral)
 	FEROCIOUS_BITE    = 22568, -- Ferocious Bite
 	RIP               = 1079,  -- Rip
 	RAKE              = 1822,  -- Rake
@@ -22,9 +22,11 @@ local SPELL = {
 	SWIPE             = 779,   -- Swipe (bear)
 }
 
--- Rage fallbacks used when GetSpellInfo cost data is unavailable.
+-- Rage costs, used when GetSpellPowerCost reports nothing. Swipe (bear) base
+-- cost is 20 in Classic Era (15 only with the Feral "Swipe" talent at 5/5...
+-- the talent reduces it; 20 is the safe baseline).
 local MAUL_RAGE_COST    = 15
-local SWIPE_RAGE_COST   = 15
+local SWIPE_RAGE_COST   = 20
 -- Extra rage to hold in reserve before dumping Swipe (bear).
 local SWIPE_RAGE_BUFFER = 15
 
@@ -35,9 +37,9 @@ ns.Rotations.DRUID = {
 			return not State:HasTargetDebuff(SPELL.FAERIE_FIRE)
 		end },
 		{ spell = SPELL.INSECT_SWARM, check = function(State)
-			-- The SDD gates this on a talent point, but Insect Swarm is a
-			-- trainer spell in Classic Era; the known check is the correct
-			-- gate here.
+			-- Insect Swarm is a Restoration talent in Classic Era, not a
+			-- trainer spell; the known check is the correct gate because a
+			-- druid only knows it after taking the talent.
 			return not State:HasTargetDebuff(SPELL.INSECT_SWARM)
 		end },
 		{ spell = SPELL.MOONFIRE, check = function(State)
@@ -51,15 +53,12 @@ ns.Rotations.DRUID = {
 		end },
 	},
 
-	-- Cat form feral DPS rotation.
+	-- Cat form feral DPS rotation. Rip is checked before Ferocious Bite so a
+	-- 5-combo-point finisher on a healthy target refreshes Rip instead of
+	-- dumping Bite; Bite wins at 5 CP only when Rip is up or in execute.
 	cat = {
 		{ spell = SPELL.FAERIE_FIRE_FERAL, check = function(State)
 			return not State:HasTargetDebuff(SPELL.FAERIE_FIRE_FERAL)
-		end },
-		{ spell = SPELL.FEROCIOUS_BITE, check = function(State)
-			local cp = State:GetComboPoints()
-			local hp = State:GetTargetHPPercent()
-			return (cp >= 5) or (hp <= 25 and cp >= 3)
 		end },
 		{ spell = SPELL.RIP, check = function(State)
 			local cp = State:GetComboPoints()
@@ -67,11 +66,19 @@ ns.Rotations.DRUID = {
 			return cp >= 4 and cp <= 5 and hp > 25
 				and not State:HasTargetDebuff(SPELL.RIP)
 		end },
+		{ spell = SPELL.FEROCIOUS_BITE, check = function(State)
+			local cp = State:GetComboPoints()
+			local hp = State:GetTargetHPPercent()
+			return (cp >= 5) or (hp <= 25 and cp >= 3)
+		end },
 		{ spell = SPELL.RAKE, check = function(State)
 			return not State:HasTargetDebuff(SPELL.RAKE)
 		end },
 		{ spell = SPELL.SHRED, check = function(State)
-			return true -- filler when known
+			-- Off by default: Shred needs the target behind us, which the
+			-- API cannot verify, and an unconditional Shred would starve Claw
+			-- for leveling solo play. Enable with /wowrot shred on for raids.
+			return ns.db and ns.db.shred and true or false
 		end },
 		{ spell = SPELL.CLAW, check = function(State)
 			return true
@@ -89,7 +96,9 @@ ns.Rotations.DRUID = {
 		{ spell = SPELL.MAUL, check = function(State)
 			local cost = State:GetSpellPowerCost(SPELL.MAUL)
 			if cost <= 0 then cost = MAUL_RAGE_COST end
-			return State:GetPower() >= cost
+			-- While Maul is already queued, fall through to Swipe so ample
+			-- rage is dumped instead of standing still.
+			return State:GetPower() >= cost and not State:IsCurrentSpell(SPELL.MAUL)
 		end },
 		{ spell = SPELL.SWIPE, check = function(State)
 			local cost = State:GetSpellPowerCost(SPELL.SWIPE)

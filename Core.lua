@@ -5,7 +5,7 @@ local UPDATE_INTERVAL = 0.1
 local updateTimer = 0
 local dirty = false
 
-local events = {
+local globalEvents = {
 	"ADDON_LOADED",
 	"PLAYER_ENTERING_WORLD",
 	"SPELLS_CHANGED",
@@ -15,19 +15,21 @@ local events = {
 	"UNIT_SPELLCAST_SUCCEEDED",
 	"SPELL_UPDATE_COOLDOWN",
 	"PLAYER_TARGET_CHANGED",
-	"UNIT_POWER_UPDATE",
-	"UNIT_AURA",
-	"PLAYER_REGEN_DISABLED",
-	"PLAYER_REGEN_ENABLED",
 }
-for i = 1, #events do
-	eventFrame:RegisterEvent(events[i])
+for i = 1, #globalEvents do
+	eventFrame:RegisterEvent(globalEvents[i])
 end
+-- Unit-filtered so raid-wide power/aura/combo noise cannot bypass the
+-- throttle below.
+eventFrame:RegisterUnitEvent("UNIT_AURA", "player", "target")
+eventFrame:RegisterUnitEvent("UNIT_POWER_UPDATE", "player", "target")
+eventFrame:RegisterUnitEvent("UNIT_COMBO_POINTS", "player")
 
+-- Cheap immediate refresh for events that only change state the engine reads
+-- live (form, completed casts); the cached player data is not re-read here.
 local function ImmediateRefresh()
 	dirty = false
 	updateTimer = 0
-	ns.State:Refresh()
 	ns.UI:Update(ns.Engine:Next())
 end
 
@@ -40,6 +42,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 		local db = ns.db
 		if db.scale == nil then db.scale = 1.0 end
 		if db.locked == nil then db.locked = false end
+		if db.shred == nil then db.shred = false end
 		if db.point == nil then db.point = "CENTER" end
 		if db.relPoint == nil then db.relPoint = "BOTTOM" end
 		if db.x == nil then db.x = 0 end
@@ -47,6 +50,23 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 		ns.UI:Create()
 		ns.UI:ApplySettings()
 		ns.State:Refresh()
+		ImmediateRefresh()
+		return
+	end
+
+	-- Rare events that can change known spells/talents/class: re-read the
+	-- cached data, then let the throttled update pick it up.
+	if event == "PLAYER_ENTERING_WORLD"
+		or event == "SPELLS_CHANGED"
+		or event == "CHARACTER_POINTS_CHANGED"
+		or event == "PLAYER_LEVEL_UP" then
+		ns.State:Refresh()
+		dirty = true
+		return
+	end
+
+	if event == "UPDATE_SHAPESHIFT_FORM" then
+		ImmediateRefresh()
 		return
 	end
 
@@ -59,11 +79,6 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 				return
 			end
 		end
-		return
-	end
-
-	if event == "UPDATE_SHAPESHIFT_FORM" then
-		ImmediateRefresh()
 		return
 	end
 
