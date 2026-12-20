@@ -1,3 +1,9 @@
+-- fengari (test VM) only exposes 5.3-style math.atan(y, x); WoW 5.1 has
+-- math.atan2(y, x). Shim for the test environment only.
+if not math.atan2 then
+	math.atan2 = math.atan
+end
+
 -- Mock Classic Era (1.15.x) WoW API for logic tests. Plain Lua 5.1.
 -- Mirrors the 1.15.x API contracts:
 --   * GetSpellInfo 4th return = cast time, NOT the power cost
@@ -128,6 +134,9 @@ function Mock.Reset()
 	Mock.cSpell = false
 	Mock.prints = {}
 	Mock.cooldownCalls = {}
+	Mock.cursorX, Mock.cursorY = 0, 0
+	Mock.tooltip.lines = {}
+	Mock.tooltip.shown = false
 	Mock.SyncCUnitAuras()
 	Mock.SyncCSpell()
 end
@@ -220,14 +229,17 @@ end
 Mock.framesByName = {}
 Mock.createdFrames = {}
 Mock.cooldownCalls = {}
+Mock.fontStrings = {}
 Mock.lastCreatedFrame = nil
 Mock.lastTexture = nil
 Mock.lastFontString = nil
+Mock.tooltip = { lines = {}, shown = false }
 
 local function newFrame(frameType, name, parent, template)
 	local f = {
 		__type = frameType,
 		__name = name,
+		__parent = parent,
 		__template = template,
 		__scripts = {},
 		__events = {},
@@ -235,13 +247,25 @@ local function newFrame(frameType, name, parent, template)
 		__shown = false,
 		__scale = 1,
 		__points = nil,
+		__text = nil,
+		__value = nil,
 	}
 	function f:SetSize() end
 	function f:SetMovable() end
 	function f:SetClampedToScreen() end
 	function f:EnableMouse() end
 	function f:RegisterForDrag() end
+	function f:RegisterForClicks(...) f.__clicks = { ... } end
 	function f:SetFrameStrata() end
+	function f:SetText(s) f.__text = s end
+	function f:SetWidth() end
+	function f:GetEffectiveScale() return 1 end
+	function f:SetHighlightTexture() end
+	function f:SetMinMaxValues(min, max) f.__min, f.__max = min, max end
+	function f:SetValueStep(step) f.__step = step end
+	function f:SetObeyStepOnDrag(b) f.__obey = b end
+	function f:SetValue(v) f.__value = v end
+	function f:GetValue() return f.__value end
 	function f:SetHideCountdownNumbers() end
 	function f:RegisterEvent(e) f.__events[e] = true end
 	function f:RegisterUnitEvent(e, ...)
@@ -268,8 +292,14 @@ local function newFrame(frameType, name, parent, template)
 	function f:CreateTexture()
 		local t = { __texture = nil }
 		function t:SetAllPoints() end
-		function t:SetTexture(tex) t.__texture = tex end
-		Mock.lastTexture = t
+		function t:SetSize() end
+		function t:SetPoint() end
+		-- lastTexture tracks the texture most recently given a texture, so
+		-- tests can assert on the frame icon without knowing creation order.
+		function t:SetTexture(tex)
+			t.__texture = tex
+			Mock.lastTexture = t
+		end
 		return t
 	end
 	function f:CreateFontString()
@@ -277,10 +307,16 @@ local function newFrame(frameType, name, parent, template)
 		function fs:SetPoint() end
 		function fs:SetShadowOffset() end
 		function fs:SetTextColor() end
-		function fs:SetText(s) fs.__text = s end
+		-- Same semantics as textures: lastFontString is the fontstring most
+		-- recently given text, so tests assert on the countdown text directly.
+		function fs:SetText(s)
+			fs.__text = s
+			Mock.lastFontString = fs
+		end
 		function fs:Show() fs.__shown = true end
 		function fs:Hide() fs.__shown = false end
 		Mock.lastFontString = fs
+		Mock.fontStrings[#Mock.fontStrings + 1] = fs
 		return fs
 	end
 	if name then Mock.framesByName[name] = f end
@@ -295,6 +331,26 @@ end
 
 UIParent = { __type = "Frame" }
 SlashCmdList = {}
+
+-- Minimap host frame and cursor position for minimap-button tests.
+Minimap = {
+	GetWidth = function() return 136 end,
+	GetCenter = function() return 68, 68 end,
+	GetEffectiveScale = function() return 1 end,
+}
+Mock.cursorX, Mock.cursorY = 0, 0
+function GetCursorPosition()
+	return Mock.cursorX, Mock.cursorY
+end
+
+GameTooltip = {
+	SetOwner = function() end,
+	AddLine = function(_, t)
+		Mock.tooltip.lines[#Mock.tooltip.lines + 1] = t
+	end,
+	Show = function() Mock.tooltip.shown = true end,
+	Hide = function() Mock.tooltip.shown = false end,
+}
 
 function CooldownFrame_Set(cf, start, duration, merge)
 	Mock.cooldownCalls[#Mock.cooldownCalls + 1] = { start = start, duration = duration }

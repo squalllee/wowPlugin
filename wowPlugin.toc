@@ -7,4 +7,5 @@ State.lua
 Engine.lua
 Rotations/Druid.lua
 UI.lua
+MinimapButton.lua
 Core.lua

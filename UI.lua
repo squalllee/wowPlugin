@@ -4,6 +4,8 @@ ns.UI = {}
 local UI = ns.UI
 
 local DEFAULT_SCALE = 1.0
+local MIN_SCALE = 0.5
+local MAX_SCALE = 2.0
 local PLACEHOLDER_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local frame
@@ -11,6 +13,17 @@ local iconTex
 local cooldown
 local countText
 local countingDown = false
+
+local handle
+local configFrame
+local slider
+local scaleLabel
+local lockButton
+local resetButton
+
+local function formatScaleLabel(v)
+	return string.format("圖示大小：%.2fx", v)
+end
 
 function UI:IsCountingDown()
 	return countingDown
@@ -51,7 +64,151 @@ function UI:Create()
 	countText:SetShadowOffset(1, -1)
 	countText:SetTextColor(1, 1, 1)
 
+	-- Right-click on the rotation frame opens the config while unlocked.
+	frame:RegisterForClicks("RightButtonUp")
+	frame:SetScript("OnClick", function()
+		if ns.db and not ns.db.locked then UI:ToggleConfig() end
+	end)
+
+	-- Resize handle at the bottom-right corner, shown only while unlocked.
+	handle = CreateFrame("Frame", "WowPluginScaleHandle", frame)
+	handle:SetSize(16, 16)
+	handle:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 2, -2)
+	handle:EnableMouse(true)
+	handle:RegisterForDrag("LeftButton")
+	handle:SetFrameStrata("HIGH")
+	local handleTex = handle:CreateTexture(nil, "ARTWORK")
+	handleTex:SetAllPoints()
+	handleTex:SetTexture(PLACEHOLDER_ICON)
+
+	local dragStartX, dragStartY, dragStartScale
+	handle:SetScript("OnDragStart", function(self)
+		local uiScale = frame:GetEffectiveScale()
+		dragStartX, dragStartY = GetCursorPosition()
+		dragStartX, dragStartY = dragStartX / uiScale, dragStartY / uiScale
+		dragStartScale = (ns.db and ns.db.scale) or DEFAULT_SCALE
+		self:SetScript("OnUpdate", function()
+			local cx, cy = GetCursorPosition()
+			-- Dragging right/down (outward from the corner) grows the icons.
+			local delta = ((cx / uiScale - dragStartX) + (cy / uiScale - dragStartY)) / 200
+			UI:SetIconScale(dragStartScale + delta)
+		end)
+	end)
+	handle:SetScript("OnDragStop", function(self)
+		self:SetScript("OnUpdate", nil)
+	end)
+
+	-- Config window: scale slider, lock toggle and reset buttons.
+	configFrame = CreateFrame("Frame", "WowPluginConfigFrame", UIParent)
+	configFrame:SetSize(280, 200)
+	configFrame:SetPoint("CENTER", UIParent, "CENTER")
+	configFrame:SetMovable(true)
+	configFrame:SetClampedToScreen(true)
+	configFrame:EnableMouse(true)
+	configFrame:RegisterForDrag("LeftButton")
+	configFrame:SetFrameStrata("DIALOG")
+	configFrame:SetScript("OnDragStart", function(self)
+		self:StartMoving()
+	end)
+	configFrame:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+	end)
+
+	local title = configFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	title:SetPoint("TOP", configFrame, "TOP", 0, -14)
+	title:SetText("wowPlugin 設定")
+
+	local close = CreateFrame("Button", nil, configFrame, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", configFrame, "TOPRIGHT", -16, -16)
+
+	slider = CreateFrame("Slider", "WowPluginScaleSlider", configFrame, "OptionsSliderTemplate")
+	slider:SetPoint("TOP", configFrame, "TOP", 0, -60)
+	slider:SetWidth(200)
+	slider:SetMinMaxValues(MIN_SCALE, MAX_SCALE)
+	slider:SetValueStep(0.05)
+	slider:SetObeyStepOnDrag(true)
+	slider:SetValue((ns.db and ns.db.scale) or DEFAULT_SCALE)
+	slider:SetScript("OnValueChanged", function(self, value)
+		UI:SetIconScale(value)
+	end)
+
+	scaleLabel = configFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	scaleLabel:SetPoint("TOP", slider, "BOTTOM", 0, -8)
+	scaleLabel:SetText(formatScaleLabel((ns.db and ns.db.scale) or DEFAULT_SCALE))
+
+	lockButton = CreateFrame("Button", nil, configFrame, "UIPanelButtonTemplate")
+	lockButton:SetSize(120, 24)
+	lockButton:SetPoint("TOP", scaleLabel, "BOTTOM", 0, -16)
+	lockButton:SetScript("OnClick", function()
+		local db = ns.db
+		if db then UI:SetLocked(not db.locked) end
+	end)
+
+	resetButton = CreateFrame("Button", nil, configFrame, "UIPanelButtonTemplate")
+	resetButton:SetSize(120, 24)
+	resetButton:SetPoint("TOP", lockButton, "BOTTOM", 0, -8)
+	resetButton:SetText("重設位置與大小")
+	resetButton:SetScript("OnClick", function()
+		local db = ns.db
+		if not db then return end
+		db.point, db.relPoint, db.x, db.y = "CENTER", "BOTTOM", 0, 200
+		db.scale = DEFAULT_SCALE
+		ns.MinimapButton:ResetPosition()
+		UI:ApplySettings()
+	end)
+
+	configFrame:Hide()
 	frame:Hide()
+end
+
+-- Clamped icon scale applied to the frame, the db and the config UI.
+function UI:SetIconScale(value)
+	value = tonumber(value)
+	if not value then return end
+	if value < MIN_SCALE then
+		value = MIN_SCALE
+	elseif value > MAX_SCALE then
+		value = MAX_SCALE
+	end
+	local db = ns.db
+	if db then db.scale = value end
+	if frame then frame:SetScale(value) end
+	UI:RefreshConfig()
+end
+
+function UI:SetLocked(locked)
+	local db = ns.db
+	if not db then return end
+	db.locked = locked and true or false
+	UI:ApplySettings()
+end
+
+function UI:ToggleConfig()
+	if not configFrame then return end
+	if configFrame:IsVisible() then
+		configFrame:Hide()
+	else
+		configFrame:Show()
+		UI:RefreshConfig()
+	end
+end
+
+-- Keeps slider, label, lock button and resize handle in sync with the db.
+function UI:RefreshConfig()
+	local db = ns.db
+	local scale = (db and db.scale) or DEFAULT_SCALE
+	if handle then
+		if db and not db.locked then
+			handle:Show()
+		else
+			handle:Hide()
+		end
+	end
+	if slider then slider:SetValue(scale) end
+	if scaleLabel then scaleLabel:SetText(formatScaleLabel(scale)) end
+	if lockButton then
+		lockButton:SetText((db and db.locked) and "解鎖技能框" or "鎖定技能框")
+	end
 end
 
 function UI:ApplySettings()
@@ -61,6 +218,7 @@ function UI:ApplySettings()
 	frame:ClearAllPoints()
 	frame:SetPoint(db.point or "CENTER", UIParent, db.relPoint or "BOTTOM", db.x or 0, db.y or 200)
 	frame:SetScale(db.scale or DEFAULT_SCALE)
+	UI:RefreshConfig()
 end
 
 function UI:HasAttackableTarget()
@@ -146,16 +304,20 @@ SlashCmdList["WOWROT"] = function(msg)
 			print("|cffff2020wowPlugin:|r 用法：/wowrot shred on | off")
 			return
 		end
+	elseif cmd == "config" then
+		UI:ToggleConfig()
+		return
 	elseif cmd == "reset" then
 		db.point, db.relPoint, db.x, db.y = "CENTER", "BOTTOM", 0, 200
 		db.scale = DEFAULT_SCALE
 		db.locked = false
 		db.shred = false
+		ns.MinimapButton:ResetPosition()
 	elseif not cmd or cmd == "" then
-		print("|cffff2020wowPlugin:|r 用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | reset")
+		print("|cffff2020wowPlugin:|r 用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | config | reset")
 		return
 	else
-		print("|cffff2020wowPlugin:|r 未知指令，用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | reset")
+		print("|cffff2020wowPlugin:|r 未知指令，用法：/wowrot lock | unlock | scale <0.5~2.0> | shred on|off | config | reset")
 		return
 	end
 

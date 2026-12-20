@@ -251,6 +251,7 @@ expectSpell("cspell: IsCurrentSpell via C_Spell (rank id 9880)", nextSpell(), SW
 -- UI / Core integration ------------------------------------------------------
 
 add("UI.lua")
+add("MinimapButton.lua")
 add("Core.lua")
 local coreFrame = Mock.lastCreatedFrame
 
@@ -415,6 +416,134 @@ Mock.canAttack = true
 Mock.targetExists = false
 SlashCmdList["WOWROT"]("unlock")
 report("ui: shown while unlocked with no valid target", rotFrame.__shown == true)
+
+-- minimap button / config frame / icon scale ----------------------------------
+
+Mock.Reset()
+Mock.targetExists = true
+
+local MB = ns.MinimapButton
+local mmBtn = Mock.framesByName["WowPluginMinimapButton"]
+local cfg = Mock.framesByName["WowPluginConfigFrame"]
+local sl = Mock.framesByName["WowPluginScaleSlider"]
+local handle = Mock.framesByName["WowPluginScaleHandle"]
+
+report("minimap: button parented to Minimap", mmBtn ~= nil and mmBtn.__parent == Minimap)
+report("minimap: angle computation (0/90/180/270/225)",
+	MB.ComputeAngle(1, 0) < 0.001 and math.abs(MB.ComputeAngle(0, 1) - 90) < 0.001
+	and math.abs(MB.ComputeAngle(-1, 0) - 180) < 0.001
+	and math.abs(MB.ComputeAngle(0, -1) - 270) < 0.001
+	and math.abs(MB.ComputeAngle(-1, -1) - 225) < 0.001)
+
+-- Drag along the ring: cursor at (18,18) with minimap center (68,68) is 225°.
+Mock.cursorX, Mock.cursorY = 18, 18
+mmBtn.__scripts.OnDragStart(mmBtn)
+mmBtn.__scripts.OnUpdate(mmBtn, 0.01)
+mmBtn.__scripts.OnDragStop(mmBtn)
+report("minimap: drag stores angle 225", math.abs(ns.db.minimapAngle - 225) < 0.001)
+local expX = math.cos(math.rad(ns.db.minimapAngle)) * (136 / 2 - 10)
+report("minimap: position follows angle",
+	mmBtn.__points ~= nil and math.abs(mmBtn.__points.x - expX) < 0.01)
+
+mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
+report("minimap: left click opens config", cfg:IsVisible())
+mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
+report("minimap: left click closes config", not cfg:IsVisible())
+
+ns.db.locked = false
+ns.UI:ApplySettings()
+mmBtn.__scripts.OnClick(mmBtn, "RightButton")
+report("minimap: right click locks frame, hides handle",
+	ns.db.locked == true and not handle:IsVisible())
+mmBtn.__scripts.OnClick(mmBtn, "RightButton")
+report("minimap: right click unlocks frame, shows handle",
+	ns.db.locked == false and handle:IsVisible())
+
+mmBtn.__scripts.OnEnter(mmBtn)
+report("minimap: tooltip lines", Mock.tooltip.shown and #Mock.tooltip.lines == 4
+	and Mock.tooltip.lines[1] == "wowPlugin")
+mmBtn.__scripts.OnLeave()
+report("minimap: tooltip hides on leave", not Mock.tooltip.shown)
+
+-- config frame contents
+report("config: slider range and step",
+	sl.__min == 0.5 and sl.__max == 2.0 and sl.__step == 0.05 and sl.__obey == true)
+
+local function findScaleLabel()
+	for _, fs in ipairs(Mock.fontStrings) do
+		if fs.__text and string.find(fs.__text, "圖示大小") then return fs end
+	end
+end
+local labelFS = findScaleLabel()
+report("config: scale label initialized", labelFS ~= nil and labelFS.__text == "圖示大小：1.00x")
+
+sl.__scripts.OnValueChanged(sl, 1.35)
+report("config: slider scales frame, db and label",
+	ns.db.scale == 1.35 and rotFrame.__scale == 1.35 and labelFS.__text == "圖示大小：1.35x")
+
+ns.UI:SetIconScale(0.1)
+report("scale: clamped to 0.5 with slider sync",
+	ns.db.scale == 0.5 and sl.__value == 0.5 and rotFrame.__scale == 0.5)
+ns.UI:SetIconScale(3)
+report("scale: clamped to 2.0 with slider sync",
+	ns.db.scale == 2.0 and sl.__value == 2.0 and rotFrame.__scale == 2.0)
+
+local uiButtons = {}
+for _, f in ipairs(Mock.createdFrames) do
+	if f.__template == "UIPanelButtonTemplate" then uiButtons[#uiButtons + 1] = f end
+end
+local lockBtn, resetBtn = uiButtons[1], uiButtons[2]
+report("config: lock button text follows state", lockBtn.__text == "鎖定技能框")
+lockBtn.__scripts.OnClick(lockBtn)
+report("config: lock button locks and updates text",
+	ns.db.locked == true and lockBtn.__text == "解鎖技能框" and not handle:IsVisible())
+lockBtn.__scripts.OnClick(lockBtn)
+report("config: lock button unlocks",
+	ns.db.locked == false and lockBtn.__text == "鎖定技能框" and handle:IsVisible())
+
+ns.db.x = 50
+ns.db.scale = 1.8
+ns.db.minimapAngle = 90
+resetBtn.__scripts.OnClick(resetBtn)
+report("config: reset restores position/scale/angle and syncs slider",
+	ns.db.x == 0 and ns.db.scale == 1.0 and ns.db.minimapAngle == 225
+	and sl.__value == 1.0 and labelFS.__text == "圖示大小：1.00x")
+
+-- Resize handle drag: outward grows, inward clamps.
+ns.db.scale = 1.0
+Mock.cursorX, Mock.cursorY = 0, 0
+handle.__scripts.OnDragStart(handle)
+Mock.cursorX, Mock.cursorY = 100, 100
+handle.__scripts.OnUpdate(handle, 0.01)
+handle.__scripts.OnDragStop(handle)
+report("handle: outward drag scales up to clamp",
+	ns.db.scale == 2.0 and sl.__value == 2.0 and rotFrame.__scale == 2.0)
+Mock.cursorX, Mock.cursorY = 0, 0
+handle.__scripts.OnDragStart(handle)
+Mock.cursorX, Mock.cursorY = -300, -300
+handle.__scripts.OnUpdate(handle, 0.01)
+handle.__scripts.OnDragStop(handle)
+report("handle: inward drag clamps to 0.5", ns.db.scale == 0.5 and sl.__value == 0.5)
+ns.UI:SetIconScale(1.0)
+
+SlashCmdList["WOWROT"]("config")
+report("slash: config opens", cfg:IsVisible())
+SlashCmdList["WOWROT"]("config")
+report("slash: config closes", not cfg:IsVisible())
+SlashCmdList["WOWROT"]("scale 1.8")
+report("slash: scale syncs slider and label",
+	ns.db.scale == 1.8 and sl.__value == 1.8 and labelFS.__text == "圖示大小：1.80x")
+SlashCmdList["WOWROT"]("reset")
+report("slash: reset restores minimap angle and slider",
+	ns.db.minimapAngle == 225 and sl.__value == 1.0 and labelFS.__text == "圖示大小：1.00x")
+
+-- /reload restoration: saved values win over defaults.
+WowPluginDB = { scale = 1.4, locked = true, minimapAngle = 300,
+	point = "CENTER", relPoint = "BOTTOM", x = 10, y = 50 }
+coreFrame.__scripts.OnEvent(coreFrame, "ADDON_LOADED", "wowPlugin")
+report("reload: db and UI restored from saved values",
+	ns.db.scale == 1.4 and ns.db.minimapAngle == 300 and ns.db.locked == true
+	and rotFrame.__scale == 1.4 and sl.__value == 1.4)
 
 -- summary --------------------------------------------------------------------
 

@@ -47,7 +47,9 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 		if db.relPoint == nil then db.relPoint = "BOTTOM" end
 		if db.x == nil then db.x = 0 end
 		if db.y == nil then db.y = 200 end
+		if db.minimapAngle == nil then db.minimapAngle = ns.MinimapButton.DEFAULT_ANGLE end
 		ns.UI:Create()
+		ns.MinimapButton:Create()
 		ns.UI:ApplySettings()
 		ns.State:Refresh()
 		ImmediateRefresh()
