@@ -4,7 +4,7 @@ ns.UI = {}
 local UI = ns.UI
 
 local DEFAULT_SCALE = 1.0
-local PLACEHOLDER_ICON = "INV_Misc_QuestionMark"
+local PLACEHOLDER_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local frame
 local iconTex
@@ -58,14 +58,22 @@ function UI:ApplySettings()
 	frame:SetScale(db.scale or DEFAULT_SCALE)
 end
 
+function UI:HasAttackableTarget()
+	return UnitExists("target")
+		and UnitCanAttack("player", "target")
+		and not UnitIsDead("target")
+end
+
+function UI:IsFrameShown()
+	return frame ~= nil and frame:IsVisible()
+end
+
 -- rec: { spellID, name, icon, remaining, duration, cdStart } or nil
 function UI:Update(rec)
 	if not frame then return end
 	local db = ns.db
 
-	local hasTarget = UnitExists("target")
-		and UnitCanAttack("player", "target")
-		and not UnitIsDead("target")
+	local hasTarget = UI:HasAttackableTarget()
 
 	-- Shown whenever there is an attackable target; while unlocked it also
 	-- stays visible so the frame can always be dragged.
@@ -76,9 +84,9 @@ function UI:Update(rec)
 		return
 	end
 
-	if not rec then
+	if not hasTarget or not rec then
 		-- Fixed placeholder so the frame stays visible and draggable while
-		-- unlocked with no target or no usable spell.
+		-- unlocked with no valid target or no usable spell.
 		iconTex:SetTexture(PLACEHOLDER_ICON)
 		CooldownFrame_Set(cooldown, 0, 0, true)
 		countText:Hide()
@@ -120,9 +128,10 @@ SlashCmdList["WOWROT"] = function(msg)
 			return
 		end
 	elseif cmd == "shred" then
-		if arg == "on" then
+		local a = string.lower(string.gsub(arg or "", "^%s*(.-)%s*$", "%1"))
+		if a == "on" then
 			db.shred = true
-		elseif arg == "off" then
+		elseif a == "off" then
 			db.shred = false
 		else
 			print("|cffff2020wowPlugin:|r 用法：/wowrot shred on | off")

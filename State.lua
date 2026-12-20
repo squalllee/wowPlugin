@@ -27,7 +27,8 @@ local function apiGetSpellInfo(id)
 	if C_Spell and C_Spell.GetSpellInfo then
 		local info = C_Spell.GetSpellInfo(id)
 		if type(info) == "table" and info.name then
-			return info.name, info.iconID or info.icon
+			-- Align with the legacy GetSpellInfo contract: name, _, icon.
+			return info.name, nil, info.iconID or info.icon
 		end
 	end
 	return GetSpellInfo(id)
@@ -112,22 +113,31 @@ function State:GetDebuffInfo(index)
 end
 
 -- Debuffs are matched by localized spell name: both sides come from the same
--- client locale, and the name is rank-independent (Faerie Fire and Faerie
--- Fire (Feral) share the "Faerie Fire" aura name, so the two versions are
--- treated as one debuff, which matches how they interact in game). Only
--- auras cast by the player count, so other druids' DoTs do not block our own
--- rotation. The index loop ends at the first gap; 1.15.x has no fixed debuff
--- cap to work around.
-function State:HasTargetDebuff(id)
-	local name = self:GetSpellInfo(id)
-	if not name then return false end
+-- client locale, and the name is rank-independent. Faerie Fire (770) and
+-- Faerie Fire (Feral) (16857) apply different aura names yet interact as one
+-- debuff in game, so either id accepts both localized names.
+-- onlyPlayer: personal DoTs (Moonfire, Insect Swarm, Rake, Rip) must pass
+-- true so other druids' DoTs do not block our rotation; shared target
+-- debuffs (Faerie Fire, Demoralizing Roar) pass false/nil.
+-- The index loop ends at the first gap; 1.15.x has no fixed debuff cap.
+local FAERIE_FIRE_IDS = { 770, 16857 }
+
+function State:HasTargetDebuff(id, onlyPlayer)
+	local ids = (id == 770 or id == 16857) and FAERIE_FIRE_IDS or { id }
+	local names = {}
+	for _, sid in ipairs(ids) do
+		local n = self:GetSpellInfo(sid)
+		if n then names[n] = true end
+	end
+	if not next(names) then return false end
 	local index = 1
 	while true do
 		local auraName, source = self:GetDebuffInfo(index)
 		if not auraName then break end
-		local fromPlayer = (source == nil) or (type(source) ~= "string") or (source == "player")
-		if auraName == name and fromPlayer then
-			return true
+		if names[auraName] then
+			if not onlyPlayer then return true end
+			local fromPlayer = (source == nil) or (type(source) ~= "string") or (source == "player")
+			if fromPlayer then return true end
 		end
 		index = index + 1
 	end
@@ -136,20 +146,22 @@ end
 
 local function apiGetSpellCooldown(id)
 	if C_Spell and C_Spell.GetSpellCooldown then
-		local start, duration, enabled = C_Spell.GetSpellCooldown(id)
-		if start ~= nil then
-			return start, duration, enabled
+		-- 1.15.x C_Spell.GetSpellCooldown returns a table
+		-- { startTime, duration, isEnabled, modRate }, not a triple.
+		local info = C_Spell.GetSpellCooldown(id)
+		if type(info) == "table" then
+			return info.startTime, info.duration, (info.isEnabled == false) and 0 or 1
 		end
 	end
 	return GetSpellCooldown(id)
 end
 
--- Returns remaining, duration, start. A disabled spell (enabled == 0) and
--- the global cooldown (duration <= GCD_MAX_DURATION) are both reported as
--- "ready" (0, 0, 0) so they never block a suggestion.
+-- Returns remaining, duration, start. A disabled spell (enabled == 0/false)
+-- and the global cooldown (duration <= GCD_MAX_DURATION) are both reported
+-- as "ready" (0, 0, 0) so they never block a suggestion.
 function State:GetCooldown(id)
 	local start, duration, enabled = apiGetSpellCooldown(id)
-	if enabled == 0 or not start or not duration or duration <= 0 then
+	if enabled == 0 or enabled == false or not start or not duration or duration <= 0 then
 		return 0, 0, 0
 	end
 	if duration <= GCD_MAX_DURATION then
@@ -161,29 +173,32 @@ function State:GetCooldown(id)
 end
 
 -- GetSpellInfo's fourth return value is the cast time, not the power cost;
--- the dedicated API reports the cost table.
+-- the dedicated API reports the cost table. Prefers the C_Spell namespace.
 function State:GetSpellPowerCost(id)
-	if type(GetSpellPowerCost) ~= "function" then return 0 end
-	local ok, cost = pcall(GetSpellPowerCost, id)
+	if type(id) ~= "number" then return 0 end
+	local api = (C_Spell and C_Spell.GetSpellPowerCost) or GetSpellPowerCost
+	if type(api) ~= "function" then return 0 end
+	local ok, cost = pcall(api, id)
 	if not ok or type(cost) ~= "table" then return 0 end
 	if cost.cost then return cost.cost end
-	for _, v in pairs(cost) do
+	for i = 1, #cost do
+		local v = cost[i]
 		if type(v) == "table" and v.cost then return v.cost end
 	end
 	return 0
 end
 
--- Some builds take the spell name, others the ID; try both defensively.
+-- 1.15.x IsCurrentSpell / C_Spell.IsCurrentSpell accept a numeric spell ID
+-- only; passing a name string raises a bad-argument error.
 function State:IsCurrentSpell(id)
-	if type(IsCurrentSpell) ~= "function" then return false end
-	local name = self:GetSpellInfo(id)
-	if name then
-		local ok, active = pcall(IsCurrentSpell, name)
-		if ok and active then return true end
+	if type(id) ~= "number" then return false end
+	if C_Spell and C_Spell.IsCurrentSpell then
+		local ok, active = pcall(C_Spell.IsCurrentSpell, id)
+		if ok then return (active and true) or false end
 	end
+	if type(IsCurrentSpell) ~= "function" then return false end
 	local ok, active = pcall(IsCurrentSpell, id)
-	if ok and active then return true end
-	return false
+	return (ok and active) and true or false
 end
 
 -- Cached player data; refreshed on login and spell/talent/level changes.

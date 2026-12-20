@@ -44,10 +44,11 @@ local function scenario(t)
 	if t.cp then Mock.comboPoints = t.cp end
 	if t.hp then Mock.targetHP = t.hp end
 	if t.power then Mock.power = t.power end
-	if t.currentSpell then Mock.currentSpell = t.currentSpell end
+	if t.currentSpell then Mock.currentSpellID = t.currentSpell end
 	if t.known then Mock.known = t.known end
 	if t.debuffs then Mock.debuffs = t.debuffs end
 	if t.cAuras then Mock.cAuras = true Mock.SyncCUnitAuras() end
+	if t.cSpell then Mock.cSpell = true Mock.SyncCSpell() end
 	ns.db = t.db
 	if t.cooldowns then
 		for id, c in pairs(t.cooldowns) do Mock.SetCooldown(id, c[1], c[2], c[3]) end
@@ -116,11 +117,24 @@ expectSpell("dire bear form uses bear rotation", nextSpell(), DR)
 scenario({ cAuras = true, known = { [FF] = true, [MF] = true }, debuffs = { debuff("Faerie Fire") } })
 expectSpell("debuffs: C_UnitAuras path matched by name", nextSpell(), MF)
 
+scenario({ known = { [MF] = true, [WRATH] = true }, debuffs = { debuff("Moonfire", "Other Druid") } })
+expectSpell("debuffs: other player's personal DoT does not count", nextSpell(), MF)
+
 scenario({ known = { [FF] = true, [MF] = true }, debuffs = { debuff("Faerie Fire", "Other Druid") } })
-expectSpell("debuffs: other player's aura does not count", nextSpell(), FF)
+expectSpell("debuffs: teammate shared debuff counts (faerie fire)", nextSpell(), MF)
+
+scenario({ known = { [FF] = true, [MF] = true }, debuffs = { debuff("Faerie Fire (Feral)") } })
+expectSpell("debuffs: feral faerie fire name blocks caster faerie fire", nextSpell(), MF)
+
+scenario({ form = FORM_CAT, known = { [FFF] = true, [CLAW] = true }, debuffs = { debuff("Faerie Fire") } })
+expectSpell("debuffs: classic faerie fire name blocks feral faerie fire", nextSpell(), CLAW)
 
 scenario({ known = { [FF] = true } })
 report("debuffs: IsKnown rejects string ids safely", ns.State:IsKnown("Faerie Fire") == false)
+
+scenario({ currentSpell = MAUL })
+report("isCurrentSpell: string id rejected, numeric id matched",
+	ns.State:IsCurrentSpell("Maul") == false and ns.State:IsCurrentSpell(MAUL) == true)
 
 -- cat rotation ---------------------------------------------------------------
 
@@ -198,11 +212,38 @@ expectNil("bear: nothing when rage too low", nextSpell())
 scenario({ form = FORM_BEAR, known = { [SWIPE] = true }, debuffs = { debuff("Faerie Fire"), debuff("Demoralizing Roar") }, power = 40 })
 expectSpell("bear: swipe filler when maul unknown", nextSpell(), SWIPE)
 
-scenario({ form = FORM_BEAR, known = { [MAUL] = true, [SWIPE] = true }, debuffs = { debuff("Faerie Fire"), debuff("Demoralizing Roar") }, power = 40, currentSpell = "Maul" })
+scenario({ form = FORM_BEAR, known = { [MAUL] = true, [SWIPE] = true }, debuffs = { debuff("Faerie Fire"), debuff("Demoralizing Roar") }, power = 40, currentSpell = MAUL })
 expectSpell("bear: swipe while maul queued with ample rage", nextSpell(), SWIPE)
+
+scenario({ form = FORM_BEAR, known = { [MAUL] = true, [SWIPE] = true }, debuffs = { debuff("Faerie Fire"), debuff("Demoralizing Roar") }, power = 40, currentSpell = 8972 })
+expectSpell("bear: swipe while higher-rank maul queued (id 8972)", nextSpell(), SWIPE)
 
 scenario({ form = FORM_BEAR, known = { [MAUL] = true, [SWIPE] = true }, debuffs = { debuff("Faerie Fire"), debuff("Demoralizing Roar") }, power = 40 })
 expectSpell("bear: maul not queued stays preferred", nextSpell(), MAUL)
+
+scenario({ form = FORM_BEAR, known = { [DR] = true, [MAUL] = true }, debuffs = { debuff("Demoralizing Roar", "FriendlyDruid") }, power = 50 })
+expectSpell("bear: teammate shared debuff counts (demoralizing roar)", nextSpell(), MAUL)
+
+-- C_Spell namespace (1.15.x table contracts) ---------------------------------
+
+scenario({ cSpell = true, form = FORM_CAT, known = { [CLAW] = true } })
+local csName, csIcon = ns.State:GetSpellInfo(CLAW)
+report("cspell: GetSpellInfo table unpacks name and icon", csName == "Claw" and csIcon == "icon_claw")
+
+scenario({ cSpell = true, form = FORM_CAT, known = { [FFF] = true }, cooldowns = { [FFF] = { 4, 6 } } })
+local csRec = nextSpell()
+report("cspell: GetSpellCooldown table parsed (countdown kept)",
+	csRec ~= nil and csRec.spellID == FFF and math.abs(csRec.remaining - 4) < 0.01 and csRec.duration == 6)
+
+scenario({ cSpell = true, known = { [WRATH] = true }, cooldowns = { [WRATH] = { 1, 10, 0 } } })
+local csDis = nextSpell()
+report("cspell: isEnabled == false treated as ready", csDis ~= nil and csDis.spellID == WRATH and csDis.remaining == 0)
+
+scenario({ cSpell = true, form = FORM_BEAR, known = { [MAUL] = true }, power = 50 })
+expectSpell("cspell: GetSpellPowerCost table read via ipairs", nextSpell(), MAUL)
+
+scenario({ cSpell = true, form = FORM_BEAR, known = { [MAUL] = true, [SWIPE] = true }, debuffs = { debuff("Demoralizing Roar") }, power = 40, currentSpell = 9880 })
+expectSpell("cspell: IsCurrentSpell via C_Spell (rank id 9880)", nextSpell(), SWIPE)
 
 -- UI / Core integration ------------------------------------------------------
 
@@ -219,12 +260,14 @@ report("core: addon loaded creates frame", rotFrame ~= nil)
 report("core: db defaults", ns.db ~= nil
 	and ns.db.scale == 1.0 and ns.db.locked == false and ns.db.shred == false
 	and ns.db.point == "CENTER" and ns.db.relPoint == "BOTTOM" and ns.db.x == 0 and ns.db.y == 200)
-report("core: unit-filtered events registered", coreFrame.__unitEvents["UNIT_AURA"] ~= nil
-	and coreFrame.__unitEvents["UNIT_AURA"][1] == "player" and coreFrame.__unitEvents["UNIT_AURA"][2] == "target"
-	and coreFrame.__unitEvents["UNIT_POWER_UPDATE"][2] == "target"
-	and coreFrame.__unitEvents["UNIT_COMBO_POINTS"] ~= nil
+report("core: unit-filtered events registered",
+	#coreFrame.__unitEvents["UNIT_AURA"] == 1 and coreFrame.__unitEvents["UNIT_AURA"][1] == "target"
+	and #coreFrame.__unitEvents["UNIT_POWER_UPDATE"] == 1 and coreFrame.__unitEvents["UNIT_POWER_UPDATE"][1] == "player"
+	and coreFrame.__unitEvents["UNIT_COMBO_POINTS"][1] == "player"
+	and coreFrame.__unitEvents["UNIT_SPELLCAST_SUCCEEDED"][1] == "player"
 	and coreFrame.__events["PLAYER_REGEN_DISABLED"] == nil)
-report("ui: placeholder icon shown when no suggestion", rotFrame.__shown and Mock.lastTexture.__texture == "INV_Misc_QuestionMark")
+report("ui: placeholder icon shown when no suggestion", rotFrame.__shown
+	and Mock.lastTexture.__texture == "Interface\\Icons\\INV_Misc_QuestionMark")
 
 -- slash commands
 SlashCmdList["WOWROT"]("lock")
@@ -240,6 +283,11 @@ SlashCmdList["WOWROT"]("scale 3")
 report("slash: scale out of range rejected", ns.db.scale == 1.5)
 SlashCmdList["WOWROT"]("shred on")
 report("slash: shred on", ns.db.shred == true)
+SlashCmdList["WOWROT"]("shred OFF")
+report("slash: shred case-insensitive", ns.db.shred == false)
+Mock.prints = {}
+SlashCmdList["WOWROT"]("shred  on  ")
+report("slash: shred trims whitespace", ns.db.shred == true)
 Mock.prints = {}
 SlashCmdList["WOWROT"]("shred")
 report("slash: shred usage printed, value kept", ns.db.shred == true and #Mock.prints == 1)
@@ -279,22 +327,17 @@ report("core: form change updates immediately", #Mock.cooldownCalls == calls + 1
 Mock.formID = 0
 Mock.known = { [WRATH] = true }
 calls = #Mock.cooldownCalls
-coreFrame.__scripts.OnEvent(coreFrame, "UNIT_SPELLCAST_SUCCEEDED", "player", "Druid", "Wrath")
+-- The client only delivers this event for the registered unit (player).
+coreFrame.__scripts.OnEvent(coreFrame, "UNIT_SPELLCAST_SUCCEEDED", "Wrath")
 report("core: player cast updates immediately", #Mock.cooldownCalls == calls + 1
 	and Mock.lastTexture.__texture == "icon_wrath")
-calls = #Mock.cooldownCalls
-coreFrame.__scripts.OnEvent(coreFrame, "UNIT_SPELLCAST_SUCCEEDED", "party1", "Druid", "Wrath")
-report("core: other unit cast ignored", #Mock.cooldownCalls == calls)
 
 coreFrame.__scripts.OnEvent(coreFrame, "SPELL_UPDATE_COOLDOWN")
 calls = #Mock.cooldownCalls
-coreFrame.__scripts.OnUpdate(coreFrame, 0.001)
-report("core: dirty event updates on next OnUpdate", #Mock.cooldownCalls == calls + 1)
-calls = #Mock.cooldownCalls
 coreFrame.__scripts.OnUpdate(coreFrame, 0.05)
-report("core: throttled below interval", #Mock.cooldownCalls == calls)
+report("core: dirty not consumed below interval", #Mock.cooldownCalls == calls)
 coreFrame.__scripts.OnUpdate(coreFrame, 0.06)
-report("core: update at interval", #Mock.cooldownCalls == calls + 1)
+report("core: dirty consumed at interval", #Mock.cooldownCalls == calls + 1)
 
 Mock.formID = FORM_CAT
 Mock.known = { [FFF] = true }
@@ -304,28 +347,60 @@ local lastCd = Mock.cooldownCalls[#Mock.cooldownCalls]
 report("ui: cooldown sweep set", lastCd ~= nil and lastCd.duration == 6 and lastCd.start == 98)
 report("ui: countdown text", Mock.lastFontString.__text == "4.0" and Mock.lastFontString.__shown)
 
-ns.db.locked = true
+-- Drive UI:Update directly: with no hostile target the throttled OnUpdate
+-- path intentionally skips the engine, so visibility is exercised at the
+-- unit level here.
+local function hiddenWhenLocked(name, setup)
+	setup()
+	ns.db.locked = false
+	ns.UI:Update(ns.Engine:Next())
+	local shownWhileUnlocked = rotFrame.__shown
+	ns.db.locked = true
+	ns.UI:Update(ns.Engine:Next())
+	report(name, shownWhileUnlocked and rotFrame.__shown == false)
+end
+
 Mock.targetExists = false
-coreFrame.__scripts.OnEvent(coreFrame, "PLAYER_TARGET_CHANGED")
-coreFrame.__scripts.OnUpdate(coreFrame, 0.2)
-report("ui: hidden when locked and no target", rotFrame.__shown == false)
+hiddenWhenLocked("ui: hidden when locked and no target", function() end)
 
 Mock.targetExists = true
 Mock.canAttack = false
-coreFrame.__scripts.OnEvent(coreFrame, "PLAYER_TARGET_CHANGED")
-coreFrame.__scripts.OnUpdate(coreFrame, 0.2)
-report("ui: hidden when locked and target not attackable", rotFrame.__shown == false)
+hiddenWhenLocked("ui: hidden when locked and target not attackable", function() end)
 
 Mock.canAttack = true
 Mock.targetDead = true
-coreFrame.__scripts.OnEvent(coreFrame, "PLAYER_TARGET_CHANGED")
-coreFrame.__scripts.OnUpdate(coreFrame, 0.2)
-report("ui: hidden when locked and target dead", rotFrame.__shown == false)
-
+hiddenWhenLocked("ui: hidden when locked and target dead", function() end)
 Mock.targetDead = false
-ns.db.locked = false
-coreFrame.__scripts.OnEvent(coreFrame, "PLAYER_TARGET_CHANGED")
+
+-- The engine is not queried while the frame is hidden and no hostile target
+-- exists, even when a throttled event is pending.
+ns.db.locked = true
+Mock.targetExists = false
+coreFrame.__scripts.OnEvent(coreFrame, "SPELL_UPDATE_COOLDOWN")
+local nextCalls = 0
+local origNext = ns.Engine.Next
+ns.Engine.Next = function(self)
+	nextCalls = nextCalls + 1
+	return origNext(self)
+end
 coreFrame.__scripts.OnUpdate(coreFrame, 0.2)
+ns.Engine.Next = origNext
+report("core: engine not queried while hidden with no target",
+	nextCalls == 0 and rotFrame.__shown == false)
+
+-- Unlocked with a non-attackable target: frame stays visible and shows the
+-- fixed placeholder even though the engine has a suggestion.
+Mock.targetExists = true
+Mock.canAttack = false
+Mock.formID = FORM_CAT
+Mock.known = { [CLAW] = true }
+SlashCmdList["WOWROT"]("unlock")
+report("ui: placeholder when target not attackable despite suggestion",
+	rotFrame.__shown and Mock.lastTexture.__texture == "Interface\\Icons\\INV_Misc_QuestionMark")
+
+Mock.canAttack = true
+Mock.targetExists = false
+SlashCmdList["WOWROT"]("unlock")
 report("ui: shown while unlocked with no valid target", rotFrame.__shown == true)
 
 -- summary --------------------------------------------------------------------

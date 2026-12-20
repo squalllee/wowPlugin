@@ -20,11 +20,12 @@ Mock = {
 	canAttack = true,
 	targetDead = false,
 	power = 0,
-	currentSpell = nil,  -- name of the spell currently being cast
+	currentSpellID = nil, -- numeric spell id currently being cast
 	known = {},          -- [numeric spell id] = true
 	cooldowns = {},      -- [id] = { start, duration, enabled }
 	debuffs = {},        -- array of { name = localized aura name, source = unit }
 	cAuras = false,      -- when true, expose C_UnitAuras.GetDebuffDataByIndex
+	cSpell = false,      -- when true, expose the C_Spell namespace (1.15.x tables)
 	prints = {},         -- captured print() output
 }
 
@@ -69,6 +70,46 @@ function Mock.SyncCUnitAuras()
 	end
 end
 
+-- Sets/clears the C_Spell global according to Mock.cSpell. 1.15.x returns
+-- tables: GetSpellInfo -> { name, iconID, ... }, GetSpellCooldown ->
+-- { startTime, duration, isEnabled, modRate }.
+function Mock.SyncCSpell()
+	if Mock.cSpell then
+		C_Spell = {
+			GetSpellInfo = function(id)
+				local s = Mock.spellInfo[id]
+				if not s then return nil end
+				return { name = s.name, iconID = s.icon }
+			end,
+			GetSpellCooldown = function(id)
+				local c = Mock.cooldowns[id]
+				if not c then
+					return { startTime = 0, duration = 0, isEnabled = true, modRate = 1 }
+				end
+				return {
+					startTime = c.start,
+					duration = c.duration,
+					isEnabled = (c.enabled ~= 0),
+					modRate = 1,
+				}
+			end,
+			GetSpellPowerCost = function(id)
+				local s = Mock.spellInfo[id]
+				if not s or s.cost == nil then return nil end
+				return { [1] = { type = 1, cost = s.cost } }
+			end,
+			IsCurrentSpell = function(id)
+				if type(id) ~= "number" then
+					error("bad argument #1 to 'IsCurrentSpell' (number expected)")
+				end
+				return Mock.currentSpellID == id
+			end,
+		}
+	else
+		C_Spell = nil
+	end
+end
+
 function Mock.Reset()
 	Mock.time = 100
 	Mock.formID = 0
@@ -79,14 +120,16 @@ function Mock.Reset()
 	Mock.canAttack = true
 	Mock.targetDead = false
 	Mock.power = 0
-	Mock.currentSpell = nil
+	Mock.currentSpellID = nil
 	Mock.known = {}
 	Mock.cooldowns = {}
 	Mock.debuffs = {}
 	Mock.cAuras = false
+	Mock.cSpell = false
 	Mock.prints = {}
 	Mock.cooldownCalls = {}
 	Mock.SyncCUnitAuras()
+	Mock.SyncCSpell()
 end
 
 -- WoW API mocks --------------------------------------------------------------
@@ -164,13 +207,12 @@ function GetComboPoints()
 	return Mock.comboPoints
 end
 
+-- 1.15.x contract: numeric spell ID only; names raise a bad-argument error.
 function IsCurrentSpell(x)
-	if Mock.currentSpell == nil then return false end
-	if type(x) == "number" then
-		local s = Mock.spellInfo[x]
-		return s ~= nil and s.name == Mock.currentSpell
+	if type(x) ~= "number" then
+		error("bad argument #1 to 'IsCurrentSpell' (number expected)")
 	end
-	return x == Mock.currentSpell
+	return Mock.currentSpellID == x
 end
 
 -- Frame mocks for UI.lua / Core.lua -------------------------------------------
@@ -222,6 +264,7 @@ local function newFrame(frameType, name, parent, template)
 	function f:StopMovingOrSizing() f.__moving = false end
 	function f:Show() f.__shown = true end
 	function f:Hide() f.__shown = false end
+	function f:IsVisible() return f.__shown end
 	function f:CreateTexture()
 		local t = { __texture = nil }
 		function t:SetAllPoints() end

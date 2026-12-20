@@ -12,18 +12,17 @@ local globalEvents = {
 	"CHARACTER_POINTS_CHANGED",
 	"PLAYER_LEVEL_UP",
 	"UPDATE_SHAPESHIFT_FORM",
-	"UNIT_SPELLCAST_SUCCEEDED",
 	"SPELL_UPDATE_COOLDOWN",
 	"PLAYER_TARGET_CHANGED",
 }
 for i = 1, #globalEvents do
 	eventFrame:RegisterEvent(globalEvents[i])
 end
--- Unit-filtered so raid-wide power/aura/combo noise cannot bypass the
--- throttle below.
-eventFrame:RegisterUnitEvent("UNIT_AURA", "player", "target")
-eventFrame:RegisterUnitEvent("UNIT_POWER_UPDATE", "player", "target")
+-- Unit-filtered so raid-wide aura/power/combo noise cannot reach OnUpdate.
+eventFrame:RegisterUnitEvent("UNIT_AURA", "target")
+eventFrame:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
 eventFrame:RegisterUnitEvent("UNIT_COMBO_POINTS", "player")
+eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 
 -- Cheap immediate refresh for events that only change state the engine reads
 -- live (form, completed casts); the cached player data is not re-read here.
@@ -71,14 +70,9 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 	end
 
 	if event == "UNIT_SPELLCAST_SUCCEEDED" then
-		-- Classic passes unitTarget, caster, spellName, rank; only react to
-		-- player casts and switch to the next suggestion immediately.
-		for i = 1, select("#", ...) do
-			if select(i, ...) == "player" then
-				ImmediateRefresh()
-				return
-			end
-		end
+		-- The unit filter guarantees a player cast; switch to the next
+		-- suggestion immediately.
+		ImmediateRefresh()
 		return
 	end
 
@@ -89,9 +83,13 @@ end)
 
 eventFrame:SetScript("OnUpdate", function(self, elapsed)
 	updateTimer = updateTimer + elapsed
-	if dirty or updateTimer >= UPDATE_INTERVAL then
-		updateTimer = 0
-		dirty = false
-		ns.UI:Update(ns.Engine:Next())
-	end
+	-- dirty is consumed only once the interval has elapsed, so high-frequency
+	-- events (raid auras, power ticks) cannot recompute every frame.
+	if not dirty or updateTimer < UPDATE_INTERVAL then return end
+	dirty = false
+	updateTimer = 0
+	-- Stop querying the engine while the frame is hidden and no hostile
+	-- target exists.
+	if not ns.UI:IsFrameShown() and not ns.UI:HasAttackableTarget() then return end
+	ns.UI:Update(ns.Engine:Next())
 end)
