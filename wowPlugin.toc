@@ -1,4 +1,4 @@
-## Interface: 11505
+## Interface: 11505, 16001
 ## Title: wowPlugin
 ## Notes: Classic Era Rotation Helper
 ## SavedVariablesPerCharacter: WowPluginDB
