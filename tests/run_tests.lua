@@ -227,6 +227,9 @@ expectSpell("bear: teammate shared debuff counts (demoralizing roar)", nextSpell
 -- C_Spell namespace (1.15.x table contracts) ---------------------------------
 
 scenario({ cSpell = true, form = FORM_CAT, known = { [CLAW] = true } })
+-- CLAW was queried by earlier legacy tests; drop the module-local cache so
+-- this really exercises the C_Spell.GetSpellInfo branch.
+ns.State:ClearSpellCache()
 local csName, csIcon = ns.State:GetSpellInfo(CLAW)
 report("cspell: GetSpellInfo table unpacks name and icon", csName == "Claw" and csIcon == "icon_claw")
 
@@ -262,6 +265,7 @@ report("core: db defaults", ns.db ~= nil
 	and ns.db.point == "CENTER" and ns.db.relPoint == "BOTTOM" and ns.db.x == 0 and ns.db.y == 200)
 report("core: unit-filtered events registered",
 	#coreFrame.__unitEvents["UNIT_AURA"] == 1 and coreFrame.__unitEvents["UNIT_AURA"][1] == "target"
+	and #coreFrame.__unitEvents["UNIT_HEALTH"] == 1 and coreFrame.__unitEvents["UNIT_HEALTH"][1] == "target"
 	and #coreFrame.__unitEvents["UNIT_POWER_UPDATE"] == 1 and coreFrame.__unitEvents["UNIT_POWER_UPDATE"][1] == "player"
 	and coreFrame.__unitEvents["UNIT_COMBO_POINTS"][1] == "player"
 	and coreFrame.__unitEvents["UNIT_SPELLCAST_SUCCEEDED"][1] == "player"
@@ -346,6 +350,15 @@ coreFrame.__scripts.OnEvent(coreFrame, "UPDATE_SHAPESHIFT_FORM")
 local lastCd = Mock.cooldownCalls[#Mock.cooldownCalls]
 report("ui: cooldown sweep set", lastCd ~= nil and lastCd.duration == 6 and lastCd.start == 98)
 report("ui: countdown text", Mock.lastFontString.__text == "4.0" and Mock.lastFontString.__shown)
+
+-- SPELL_UPDATE_COOLDOWN fires only at start/end, so the countdown must keep
+-- ticking from the interval alone while IsCountingDown() is true.
+Mock.time = 101.5
+calls = #Mock.cooldownCalls
+coreFrame.__scripts.OnUpdate(coreFrame, 0.1)
+report("core: countdown ticks without cooldown events",
+	Mock.lastFontString.__text == "2.5" and #Mock.cooldownCalls == calls + 1)
+Mock.time = 100
 
 -- Drive UI:Update directly: with no hostile target the throttled OnUpdate
 -- path intentionally skips the engine, so visibility is exercised at the

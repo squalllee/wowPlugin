@@ -34,6 +34,12 @@ local function apiGetSpellInfo(id)
 	return GetSpellInfo(id)
 end
 
+-- Test/debug helper: drop the spell-info cache so the next lookup re-queries
+-- the API (Mock.Reset does not touch this module-local cache).
+function State:ClearSpellCache()
+	spellCache = {}
+end
+
 function State:GetSpellInfo(id)
 	local cached = spellCache[id]
 	if cached then

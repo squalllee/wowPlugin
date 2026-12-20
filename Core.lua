@@ -20,6 +20,7 @@ for i = 1, #globalEvents do
 end
 -- Unit-filtered so raid-wide aura/power/combo noise cannot reach OnUpdate.
 eventFrame:RegisterUnitEvent("UNIT_AURA", "target")
+eventFrame:RegisterUnitEvent("UNIT_HEALTH", "target")
 eventFrame:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
 eventFrame:RegisterUnitEvent("UNIT_COMBO_POINTS", "player")
 eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
@@ -83,9 +84,13 @@ end)
 
 eventFrame:SetScript("OnUpdate", function(self, elapsed)
 	updateTimer = updateTimer + elapsed
-	-- dirty is consumed only once the interval has elapsed, so high-frequency
+	-- Throttle cap: at most one update per interval, so high-frequency
 	-- events (raid auras, power ticks) cannot recompute every frame.
-	if not dirty or updateTimer < UPDATE_INTERVAL then return end
+	if updateTimer < UPDATE_INTERVAL then return end
+	-- WoW fires SPELL_UPDATE_COOLDOWN only at cooldown start/end, so while a
+	-- countdown is displayed the refresh must be driven by the interval, not
+	-- by an event, or the text would freeze.
+	if not dirty and not ns.UI:IsCountingDown() then return end
 	dirty = false
 	updateTimer = 0
 	-- Stop querying the engine while the frame is hidden and no hostile

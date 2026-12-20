@@ -10,6 +10,11 @@ local frame
 local iconTex
 local cooldown
 local countText
+local countingDown = false
+
+function UI:IsCountingDown()
+	return countingDown
+end
 
 function UI:Create()
 	if frame then return end
@@ -81,6 +86,7 @@ function UI:Update(rec)
 		frame:Show()
 	else
 		frame:Hide()
+		countingDown = false
 		return
 	end
 
@@ -90,6 +96,7 @@ function UI:Update(rec)
 		iconTex:SetTexture(PLACEHOLDER_ICON)
 		CooldownFrame_Set(cooldown, 0, 0, true)
 		countText:Hide()
+		countingDown = false
 		return
 	end
 
@@ -102,9 +109,11 @@ function UI:Update(rec)
 			countText:SetText(string.format("%.1f", rec.remaining))
 		end
 		countText:Show()
+		countingDown = true
 	else
 		CooldownFrame_Set(cooldown, 0, 0, true)
 		countText:Hide()
+		countingDown = false
 	end
 end
 
