@@ -1,0 +1,10 @@
+## Interface: 11505
+## Title: wowPlugin
+## Notes: Classic Era Rotation Helper
+## SavedVariablesPerCharacter: WowPluginDB
+
+State.lua
+Engine.lua
+Rotations/Druid.lua
+UI.lua
+Core.lua

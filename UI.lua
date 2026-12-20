@@ -1,0 +1,131 @@
+local addonName, ns = ...
+
+ns.UI = {}
+local UI = ns.UI
+
+local DEFAULT_SCALE = 1.0
+
+local frame
+local iconTex
+local cooldown
+local countText
+
+function UI:Create()
+	if frame then return end
+
+	frame = CreateFrame("Frame", "WowPluginRotationFrame", UIParent)
+	frame:SetSize(48, 48)
+	frame:SetMovable(true)
+	frame:SetClampedToScreen(true)
+	frame:EnableMouse(true)
+	frame:RegisterForDrag("LeftButton")
+	frame:SetFrameStrata("HIGH")
+	frame:SetScript("OnDragStart", function(self)
+		if ns.db and ns.db.locked then return end
+		self:StartMoving()
+	end)
+	frame:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local db = ns.db
+		if db then
+			local point, _, relPoint, x, y = self:GetPoint()
+			db.point, db.relPoint, db.x, db.y = point, relPoint, x, y
+		end
+	end)
+
+	iconTex = frame:CreateTexture(nil, "ARTWORK")
+	iconTex:SetAllPoints()
+
+	cooldown = CreateFrame("Cooldown", nil, frame)
+	cooldown:SetAllPoints()
+
+	countText = frame:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+	countText:SetPoint("CENTER", frame, "CENTER")
+	countText:SetShadowOffset(1, -1)
+	countText:SetTextColor(1, 1, 1)
+
+	frame:Hide()
+end
+
+function UI:ApplySettings()
+	if not frame then return end
+	local db = ns.db
+	if not db then return end
+	frame:ClearPoints()
+	frame:SetPoint(db.point or "CENTER", UIParent, db.relPoint or "BOTTOM", db.x or 0, db.y or 200)
+	frame:SetScale(db.scale or DEFAULT_SCALE)
+end
+
+-- rec: { spellID, name, icon, remaining, duration, cdStart } or nil
+function UI:Update(rec)
+	if not frame then return end
+	local db = ns.db
+
+	local hasTarget = UnitExists("target")
+		and UnitCanAttack("player", "target")
+		and not UnitIsDead("target")
+
+	-- Shown whenever there is an attackable target; while unlocked it also
+	-- stays visible so the frame can always be dragged.
+	if hasTarget or (db and not db.locked) then
+		frame:Show()
+	else
+		frame:Hide()
+		return
+	end
+
+	if not rec then
+		iconTex:SetTexture(nil)
+		CooldownFrame_Set(cooldown, 0, 0, true)
+		countText:Hide()
+		return
+	end
+
+	iconTex:SetTexture(rec.icon)
+	if rec.remaining and rec.remaining > 0 then
+		CooldownFrame_Set(cooldown, rec.cdStart, rec.duration, true)
+		if rec.remaining >= 10 then
+			countText:SetText(string.format("%.0f", rec.remaining))
+		else
+			countText:SetText(string.format("%.1f", rec.remaining))
+		end
+		countText:Show()
+	else
+		CooldownFrame_Set(cooldown, 0, 0, true)
+		countText:Hide()
+	end
+end
+
+SLASH_WOWROT1 = "/wowrot"
+SlashCmdList["WOWROT"] = function(msg)
+	local db = ns.db
+	if not db then return end
+	local cmd, arg = string.match(msg or "", "^%s*(%S+)%s*(.-)$")
+	cmd = cmd and string.lower(cmd)
+
+	if cmd == "lock" then
+		db.locked = true
+	elseif cmd == "unlock" then
+		db.locked = false
+	elseif cmd == "scale" then
+		local scale = tonumber(arg)
+		if scale and scale >= 0.5 and scale <= 2.0 then
+			db.scale = scale
+		else
+			print("|cffff2020wowPlugin:|r 縮放範圍為 0.5 ~ 2.0，用法：/wowrot scale 1.2")
+		end
+	elseif cmd == "reset" then
+		db.point, db.relPoint, db.x, db.y = "CENTER", "BOTTOM", 0, 200
+		db.scale = DEFAULT_SCALE
+		db.locked = false
+	elseif not cmd or cmd == "" then
+		print("|cffff2020wowPlugin:|r 用法：/wowrot lock | unlock | scale <0.5~2.0> | reset")
+		return
+	else
+		print("|cffff2020wowPlugin:|r 未知指令，用法：/wowrot lock | unlock | scale <0.5~2.0> | reset")
+		return
+	end
+
+	UI:ApplySettings()
+	UI:Update(ns.Engine:Next())
+end
