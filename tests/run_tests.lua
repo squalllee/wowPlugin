@@ -305,6 +305,7 @@ Mock.prints = {}
 SlashCmdList["WOWROT"]("")
 report("slash: empty command prints usage", #Mock.prints == 1)
 
+ns.db.scale = 1.0
 ns.db.x = 50
 SlashCmdList["WOWROT"]("lock")
 report("ui: ApplySettings uses db position", rotFrame.__points ~= nil
@@ -441,10 +442,13 @@ mmBtn.__scripts.OnDragStart(mmBtn)
 mmBtn.__scripts.OnUpdate(mmBtn, 0.01)
 mmBtn.__scripts.OnDragStop(mmBtn)
 report("minimap: drag stores angle 225", math.abs(ns.db.minimapAngle - 225) < 0.001)
-local expX = math.cos(math.rad(ns.db.minimapAngle)) * (136 / 2 - 10)
+-- The button ring sits outside the minimap circle: width/2 + offset.
+local expX = math.cos(math.rad(ns.db.minimapAngle)) * (136 / 2 + 10)
 report("minimap: position follows angle",
 	mmBtn.__points ~= nil and math.abs(mmBtn.__points.x - expX) < 0.01)
 
+-- Past the post-drag click grace window before clicking.
+Mock.time = Mock.time + 1
 mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
 report("minimap: left click opens config", cfg:IsVisible())
 mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
@@ -477,7 +481,7 @@ end
 local labelFS = findScaleLabel()
 report("config: scale label initialized", labelFS ~= nil and labelFS.__text == "圖示大小：1.00x")
 
-sl.__scripts.OnValueChanged(sl, 1.35)
+sl.__scripts.OnValueChanged(sl, 1.35, true)
 report("config: slider scales frame, db and label",
 	ns.db.scale == 1.35 and rotFrame.__scale == 1.35 and labelFS.__text == "圖示大小：1.35x")
 
@@ -509,18 +513,18 @@ report("config: reset restores position/scale/angle and syncs slider",
 	ns.db.x == 0 and ns.db.scale == 1.0 and ns.db.minimapAngle == 225
 	and sl.__value == 1.0 and labelFS.__text == "圖示大小：1.00x")
 
--- Resize handle drag: outward grows, inward clamps.
+-- Resize handle drag: cursor Y grows upward, so outward is right + down.
 ns.db.scale = 1.0
 Mock.cursorX, Mock.cursorY = 0, 0
 handle.__scripts.OnDragStart(handle)
-Mock.cursorX, Mock.cursorY = 100, 100
+Mock.cursorX, Mock.cursorY = 100, -100
 handle.__scripts.OnUpdate(handle, 0.01)
 handle.__scripts.OnDragStop(handle)
 report("handle: outward drag scales up to clamp",
 	ns.db.scale == 2.0 and sl.__value == 2.0 and rotFrame.__scale == 2.0)
 Mock.cursorX, Mock.cursorY = 0, 0
 handle.__scripts.OnDragStart(handle)
-Mock.cursorX, Mock.cursorY = -300, -300
+Mock.cursorX, Mock.cursorY = -300, 300
 handle.__scripts.OnUpdate(handle, 0.01)
 handle.__scripts.OnDragStop(handle)
 report("handle: inward drag clamps to 0.5", ns.db.scale == 0.5 and sl.__value == 0.5)
@@ -544,6 +548,108 @@ coreFrame.__scripts.OnEvent(coreFrame, "ADDON_LOADED", "wowPlugin")
 report("reload: db and UI restored from saved values",
 	ns.db.scale == 1.4 and ns.db.minimapAngle == 300 and ns.db.locked == true
 	and rotFrame.__scale == 1.4 and sl.__value == 1.4)
+-- Minimap button sits at the saved angle on the outer ring (78 = 136/2 + 10).
+report("reload: minimap button positioned from saved angle",
+	mmBtn.__points ~= nil
+	and math.abs(mmBtn.__points.x - math.cos(math.rad(300)) * 78) < 0.01)
+
+-- Regression tests for the 1.15.x contract review ----------------------------
+
+-- Mock contracts that must mirror the real client.
+report("mock: Frame rejects RegisterForClicks (Button-only)",
+	not pcall(function()
+		local f = CreateFrame("Frame")
+		f:RegisterForClicks("RightButtonUp")
+	end))
+report("mock: removed OptionsSliderTemplate rejected",
+	not pcall(CreateFrame, "Slider", nil, nil, "OptionsSliderTemplate"))
+report("frame: rotation frame uses OnMouseUp, not click registration",
+	rotFrame.__clicks == nil and rotFrame.__scripts.OnMouseUp ~= nil)
+report("config: config frame uses BackdropTemplate",
+	cfg.__template == "BackdropTemplate")
+
+-- P0 #1: right-click on the plain frame arrives via OnMouseUp.
+ns.db.locked = false
+cfg:Hide()
+rotFrame.__scripts.OnMouseUp(rotFrame, "RightButton")
+report("frame: right mouse opens config when unlocked", cfg:IsVisible())
+cfg:Hide()
+ns.db.locked = true
+rotFrame.__scripts.OnMouseUp(rotFrame, "RightButton")
+report("frame: right mouse ignored while locked", not cfg:IsVisible())
+ns.db.locked = false
+
+-- P1 #3: programmatic SetValue (userInput == false) must not re-apply.
+ns.UI:SetIconScale(1.6)
+sl.__scripts.OnValueChanged(sl, 0.9, false)
+report("slider: programmatic SetValue ignored (re-entrancy)", ns.db.scale == 1.6)
+
+-- P1 #5: SetLocked refreshes visibility even with no target.
+Mock.targetExists = false
+ns.UI:SetLocked(true)
+report("lock: frame hidden right after SetLocked without target", rotFrame.__shown == false)
+ns.UI:SetLocked(false)
+report("lock: frame shown right after SetLocked without target", rotFrame.__shown == true)
+Mock.targetExists = true
+
+-- P1 #6: hiding mid-drag must stop the OnUpdate trackers.
+Mock.cursorX, Mock.cursorY = 0, 0
+handle.__scripts.OnDragStart(handle)
+report("onhide: handle tracks while dragging", handle.__scripts.OnUpdate ~= nil)
+handle.__scripts.OnHide(handle)
+report("onhide: hidden handle stops OnUpdate", handle.__scripts.OnUpdate == nil)
+mmBtn.__scripts.OnDragStart(mmBtn)
+report("onhide: minimap button tracks while dragging", mmBtn.__scripts.OnUpdate ~= nil)
+mmBtn.__scripts.OnHide(mmBtn)
+report("onhide: hidden minimap button stops OnUpdate", mmBtn.__scripts.OnUpdate == nil)
+rotFrame.__scripts.OnDragStart(rotFrame)
+rotFrame.__scripts.OnHide(rotFrame)
+report("onhide: hidden frame stops moving", rotFrame.__moving == false)
+
+-- P1 #4: stored offsets are visual; ApplySettings divides by the scale so
+-- changing the scale does not move the frame.
+ns.db.scale = 2.0
+ns.db.x = 0
+ns.db.y = 200
+ns.UI:ApplySettings()
+report("scale: offsets divided by scale (no position jump)",
+	math.abs(rotFrame.__points.y - 100) < 0.001 and rotFrame.__scale == 2.0)
+rotFrame.__points.x, rotFrame.__points.y = 0, 100
+rotFrame.__scripts.OnDragStop(rotFrame)
+report("drag: stored offsets normalized by scale", math.abs(ns.db.y - 200) < 0.001)
+
+-- P2 #9: garbage saved values are sanitized on load.
+WowPluginDB = { scale = 7.5, locked = false, minimapAngle = 100,
+	point = "CENTER", relPoint = "BOTTOM", x = 0, y = 200 }
+coreFrame.__scripts.OnEvent(coreFrame, "ADDON_LOADED", "wowPlugin")
+report("reload: out-of-range saved scale clamped",
+	ns.db.scale == 2.0 and rotFrame.__scale == 2.0 and sl.__value == 2.0)
+WowPluginDB = { scale = "abc" }
+coreFrame.__scripts.OnEvent(coreFrame, "ADDON_LOADED", "wowPlugin")
+report("reload: non-numeric saved scale falls back to default",
+	ns.db.scale == 1.0 and rotFrame.__scale == 1.0)
+
+-- Minimap button: a click right after a drag must be swallowed.
+Mock.cursorX, Mock.cursorY = 30, 30
+mmBtn.__scripts.OnDragStart(mmBtn)
+mmBtn.__scripts.OnUpdate(mmBtn, 0.01)
+mmBtn.__scripts.OnDragStop(mmBtn)
+local cfgVisBefore = cfg:IsVisible()
+mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
+report("minimap: click right after drag suppressed", cfg:IsVisible() == cfgVisBefore)
+Mock.time = Mock.time + 1
+mmBtn.__scripts.OnClick(mmBtn, "LeftButton")
+report("minimap: click works again after grace window", cfg:IsVisible() ~= cfgVisBefore)
+if cfg:IsVisible() then cfg:Hide() end
+
+-- P1 #7: the close button hides the config frame itself (no HideParentPanel).
+local closeBtn
+for _, f in ipairs(Mock.createdFrames) do
+	if f.__template == "UIPanelCloseButton" then closeBtn = f end
+end
+cfg:Show()
+closeBtn.__scripts.OnClick(closeBtn)
+report("config: close button hides config frame", not cfg:IsVisible())
 
 -- summary --------------------------------------------------------------------
 

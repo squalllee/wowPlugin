@@ -255,16 +255,39 @@ local function newFrame(frameType, name, parent, template)
 	function f:SetClampedToScreen() end
 	function f:EnableMouse() end
 	function f:RegisterForDrag() end
-	function f:RegisterForClicks(...) f.__clicks = { ... } end
+	-- 1.15.x: RegisterForClicks/OnClick exist on Button frames only; a
+	-- plain Frame calling them throws at runtime.
+	function f:RegisterForClicks(...)
+		if frameType ~= "Button" then
+			error("RegisterForClicks() only exists on Button frames")
+		end
+		f.__clicks = { ... }
+	end
 	function f:SetFrameStrata() end
 	function f:SetText(s) f.__text = s end
 	function f:SetWidth() end
 	function f:GetEffectiveScale() return 1 end
-	function f:SetHighlightTexture() end
+	function f:SetHighlightTexture()
+		if frameType ~= "Button" then
+			error("SetHighlightTexture() only exists on Button frames")
+		end
+	end
+	function f:SetFrameLevel(l) f.__level = l end
+	function f:GetFrameLevel() return f.__level or 0 end
+	function f:SetBackdrop() end
+	function f:SetBackdropColor() end
+	function f:SetThumbTexture() end
 	function f:SetMinMaxValues(min, max) f.__min, f.__max = min, max end
 	function f:SetValueStep(step) f.__step = step end
 	function f:SetObeyStepOnDrag(b) f.__obey = b end
-	function f:SetValue(v) f.__value = v end
+	function f:SetValue(v)
+		f.__value = v
+		-- Real sliders fire OnValueChanged synchronously on SetValue,
+		-- with userInput == false (programmatic change).
+		if frameType == "Slider" and f.__scripts.OnValueChanged then
+			f.__scripts.OnValueChanged(f, v, false)
+		end
+	end
 	function f:GetValue() return f.__value end
 	function f:SetHideCountdownNumbers() end
 	function f:RegisterEvent(e) f.__events[e] = true end
@@ -288,12 +311,20 @@ local function newFrame(frameType, name, parent, template)
 	function f:StopMovingOrSizing() f.__moving = false end
 	function f:Show() f.__shown = true end
 	function f:Hide() f.__shown = false end
-	function f:IsVisible() return f.__shown end
+	-- A frame is visible only when it and all mock-frame parents are shown.
+	function f:IsVisible()
+		local p = f.__parent
+		if type(p) == "table" and p.IsVisible and not p:IsVisible() then
+			return false
+		end
+		return f.__shown
+	end
 	function f:CreateTexture()
 		local t = { __texture = nil }
 		function t:SetAllPoints() end
 		function t:SetSize() end
 		function t:SetPoint() end
+		function t:SetTexCoord() end
 		-- lastTexture tracks the texture most recently given a texture, so
 		-- tests can assert on the frame icon without knowing creation order.
 		function t:SetTexture(tex)
@@ -325,11 +356,24 @@ local function newFrame(frameType, name, parent, template)
 	return f
 end
 
+-- 1.15.x removed several templates (e.g. OptionsSliderTemplate in 11505);
+-- using a removed one throws "Couldn't find inherited node".
+local ALLOWED_TEMPLATES = {
+	CooldownFrameTemplate = true,
+	BackdropTemplate = true,
+	UIPanelButtonTemplate = true,
+	UIPanelCloseButton = true,
+	UISliderTemplate = true,
+}
+
 function CreateFrame(frameType, name, parent, template)
+	if template and not ALLOWED_TEMPLATES[template] then
+		error("Couldn't find inherited node \"" .. template .. "\"")
+	end
 	return newFrame(frameType, name, parent, template)
 end
 
-UIParent = { __type = "Frame" }
+UIParent = { __type = "Frame", GetEffectiveScale = function() return 1 end }
 SlashCmdList = {}
 
 -- Minimap host frame and cursor position for minimap-button tests.
@@ -337,6 +381,7 @@ Minimap = {
 	GetWidth = function() return 136 end,
 	GetCenter = function() return 68, 68 end,
 	GetEffectiveScale = function() return 1 end,
+	IsVisible = function() return true end,
 }
 Mock.cursorX, Mock.cursorY = 0, 0
 function GetCursorPosition()
